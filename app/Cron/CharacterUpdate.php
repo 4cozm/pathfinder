@@ -26,6 +26,60 @@ class CharacterUpdate extends AbstractCron
     const CHARACTERS_UPDATE_LOGS_MAX        =   10;
 
     /**
+     * how often deleteLogData() may get "ESI did not answer" for the same character before it
+     * gives up and erases the log anyway.
+     *
+     * Needed because the cron picks rows with `ORDER BY updated ASC LIMIT 10`: a row we neither
+     * touch nor erase stays the oldest and is re-picked every single run. During an ESI /online/
+     * outage the ten oldest rows can wedge the queue so the cron never reaches anything else.
+     * We therefore rotate unknown rows to the back (touch `updated`) but keep a per-character
+     * streak so a permanently unanswerable character still gets cleaned up.
+     */
+    const ONLINE_UNKNOWN_MAX_STREAK         =   5;
+
+    /**
+     * cache key prefix for the per-character "consecutive unknown online state" streak
+     */
+    const ONLINE_UNKNOWN_STREAK_KEY         =   'pf_online_unknown_streak_';
+
+    /**
+     * seconds between forced characterUpdate pushes for a tracked character, even when nothing
+     * was persisted.
+     *
+     * The websocket server keeps $characterData in memory with no TTL and the standalone
+     * presence path deliberately does not populate it. Before broadcasts were gated, the
+     * daemon's unconditional push doubled as the resync that rebuilt that map after a WS
+     * restart. Gating removed it, and while ESI /online/ is degraded no push happens at all —
+     * a helper-tracked character would stay missing from mapSubscriptions indefinitely.
+     * @var int
+     */
+    const RESYNC_BROADCAST_INTERVAL         =   60;
+
+    /**
+     * last forced resync push per characterId — see RESYNC_BROADCAST_INTERVAL.
+     * Instance state: the daemon reuses one CharacterUpdate for the life of the process.
+     * @var array
+     */
+    private $lastResyncBroadcast = [];
+
+    /**
+     * whether this character is due a forced characterUpdate push
+     * @param int $characterId
+     * @return bool
+     */
+    protected function needsResyncBroadcast(int $characterId) : bool
+    {
+        $now = time();
+        if(($now - (int)($this->lastResyncBroadcast[$characterId] ?? 0)) < self::RESYNC_BROADCAST_INTERVAL){
+            return false;
+        }
+
+        $this->lastResyncBroadcast[$characterId] = $now;
+
+        return true;
+    }
+
+    /**
      * get "inactive" time for character log data in seconds
      * @param \Base $f3
      * @return int
@@ -75,14 +129,25 @@ class CharacterUpdate extends AbstractCron
                     if ($accessToken = $characterLog->characterId->getAccessToken()) {
                         // null = ESI가 답을 못 준 것(주로 /online/ 502). 오프라인으로 단정해
                         // 지우면 캐릭터가 맵에서 사라졌다가 다음 폴링에 다시 나타난다.
-                        // 판정을 보류하면 updated가 그대로라 다음 실행에서 다시 선택된다.
                         $onlineState = $characterLog->characterId->getOnlineState($accessToken);
                         if ($onlineState === true) {
+                            $this->resetOnlineUnknownStreak($characterLog->characterId->_id);
                             // force characterLog as "updated" even if no changes were made
                             $characterLog->touch('updated');
                             $characterLog->save();
                         } elseif ($onlineState === false) {
+                            $this->resetOnlineUnknownStreak($characterLog->characterId->_id);
                             $characterLog->erase();
+                        } elseif ($this->bumpOnlineUnknownStreak($characterLog->characterId->_id) >= self::ONLINE_UNKNOWN_MAX_STREAK) {
+                            // ESI가 이 캐릭터에 대해 계속 답을 못 준다 → 더 붙들고 있어도
+                            // 맵에 유령만 남는다. 포기하고 지운다.
+                            $this->resetOnlineUnknownStreak($characterLog->characterId->_id);
+                            $characterLog->erase();
+                        } else {
+                            // 판정 보류. 단, 그대로 두면 ORDER BY updated ASC LIMIT 10 창을
+                            // 계속 점유해 이 cron이 전진하지 못하므로 큐 뒤로 회전시킨다.
+                            $characterLog->touch('updated');
+                            $characterLog->save();
                         }
                     } else {
                         // no valid $accessToken. (e.g. ESI is down; or invalid `refresh_token` found
@@ -100,6 +165,36 @@ class CharacterUpdate extends AbstractCron
         $importCount = $total;
 
         $this->logEnd(__FUNCTION__, $total, $count, $importCount);
+    }
+
+    /**
+     * increment (and return) the consecutive "ESI could not tell us the online state" streak
+     * @param int $characterId
+     * @return int
+     */
+    protected function bumpOnlineUnknownStreak(int $characterId) : int
+    {
+        $key = self::ONLINE_UNKNOWN_STREAK_KEY . $characterId;
+        $streak = 0;
+        $cache = \Cache::instance();
+        $cache->exists($key, $streak);
+        $streak = (int)$streak + 1;
+        // TTL well past the cron period so a genuine streak survives, but a character that
+        // recovers and is later re-checked does not inherit an ancient count
+        // note: pf_tracking_online_unknown_total is already incremented by getOnlineState(),
+        // do not count the same failure twice here
+        $cache->set($key, $streak, 3600);
+
+        return $streak;
+    }
+
+    /**
+     * clear the "unknown online state" streak after a definitive answer
+     * @param int $characterId
+     */
+    protected function resetOnlineUnknownStreak(int $characterId) : void
+    {
+        \Cache::instance()->clear(self::ONLINE_UNKNOWN_STREAK_KEY . $characterId);
     }
 
     /**
@@ -370,9 +465,11 @@ class CharacterUpdate extends AbstractCron
                     // 3) WS 캐릭 업데이트 push
                     //    updateLog()가 실제로 저장/삭제한 경우에만 방송한다. 스킵된 폴링
                     //    (freshness gate / GET_LOCK busy / throttle / ESI 실패)에서 방송하면
-                    //    120초짜리 LOG 캐시가 그대로 다시 나가서 위치가 롤백돼 보인다.
+                    //    캐시된 옛 스냅샷이 그대로 다시 나가서 위치가 롤백돼 보인다.
+                    //    다만 WS는 characterData를 TTL 없이 메모리에 들고 있으므로, WS 재시작
+                    //    대비로 RESYNC_BROADCAST_INTERVAL마다 한 번은 무조건 밀어준다.
                     try {
-                        if($character->logUpdatePersisted()){
+                        if($character->logUpdatePersisted() || $this->needsResyncBroadcast($cid)){
                             $character->broadcastCharacterUpdate();
                         }
                     } catch (\Throwable $e) {

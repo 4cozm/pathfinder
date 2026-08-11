@@ -68,7 +68,7 @@ class CcpClient extends AbstractClient {
             $endpoint = $name;
         }
 
-        $errorCount = self::countErrors($name, $return);
+        $errorCount = self::countErrors($name, $arguments, $return);
 
         if($redis = $this->getRedis()){
             $bucketId = floor($startTime / 5);
@@ -92,41 +92,85 @@ class CcpClient extends AbstractClient {
         // $endpoint = ESI 핸들러명 (getCharacterLocation 등) → 유한 카디널리티
         Metrics::histogram('pf_esi_request_duration_seconds', ['endpoint' => $endpoint], $duration, Metrics::BUCKETS_OUTBOUND);
         if($errorCount > 0){
-            Metrics::counter('pf_esi_errors_total', ['endpoint' => $endpoint], $errorCount);
+            // one per *call*, not per sub-request, so this stays comparable with
+            // pf_esi_request_duration_seconds_count and an error rate can never exceed 1.0
+            Metrics::counter('pf_esi_errors_total', ['endpoint' => $endpoint]);
         }
 
         return $return;
     }
 
     /**
+     * ESI handlers whose formatter swallows the failure instead of surfacing it.
+     *
+     * Most handlers in the vendored client are written as
+     *     $data = []; if(!$body->error){ $data = map($body); } return $data;
+     * with no else branch — so a 502/timeout/420 comes back as a bare [] with no 'error' key
+     * and was indistinguishable from success. For these three a successful response always
+     * carries data, so "empty result" is a safe failure signal. Handlers that *do* copy
+     * $body->error into their output (getServerStatus, getCharacterClones, ...) are detected
+     * by the generic 'error' key check and must not be listed here.
+     */
+    const EMPTY_RESULT_IS_ERROR = [
+        'getCharacterLocation',
+        'getCharacterShip',
+        'getCharacterOnline'
+    ];
+
+    /**
      * count failed sub-responses in a client return value
      *
-     * sendBatch() returns a *list* of per-request results ([result0, result1, ...]), so the
-     * plain isset($return['error']) check this used to do never matched a batch. The
-     * location+ship batch is our highest-volume call and it was reporting a flat zero
-     * errors, which made "is it ESI or us?" impossible to answer from the metrics.
+     * Two bugs used to hide here. sendBatch() returns a *list* of per-request results
+     * ([result0, result1, ...]) so the plain isset($return['error']) never matched a batch,
+     * and for the highest-volume handlers there is no 'error' key to match in the first place.
+     * The location+ship batch (>900k calls) therefore reported a flat zero error rate, which
+     * made "is it ESI or is it us?" unanswerable from the metrics.
      *
-     * @param string $name  the client method that was called (send / sendBatch / ...)
+     * @param string $name      the client method that was called (send / sendBatch / ...)
+     * @param array  $arguments the __call arguments, used to recover the ESI handler name(s)
      * @param mixed  $return
      * @return int
      */
-    private static function countErrors(string $name, $return) : int {
+    private static function countErrors(string $name, array $arguments, $return) : int {
         if(!is_array($return)){
             return 0;
         }
 
-        if($name !== 'sendBatch'){
-            return isset($return['error']) ? 1 : 0;
-        }
+        if($name === 'sendBatch'){
+            $configs = is_array($arguments[0] ?? null) ? array_values($arguments[0]) : [];
+            $results = array_values($return);
 
-        $errors = 0;
-        foreach($return as $result){
-            if(is_array($result) && isset($result['error'])){
-                $errors++;
+            $errors = 0;
+            foreach($results as $i => $result){
+                $handler = (is_array($configs[$i] ?? null) && is_string($configs[$i][0] ?? null)) ? $configs[$i][0] : '';
+                if(self::isErrorResult($handler, $result)){
+                    $errors++;
+                }
             }
+
+            return $errors;
         }
 
-        return $errors;
+        $handler = ($name === 'send' && is_string($arguments[0] ?? null)) ? $arguments[0] : '';
+
+        return self::isErrorResult($handler, $return) ? 1 : 0;
+    }
+
+    /**
+     * @param string $handler ESI handler name (may be '' if it could not be recovered)
+     * @param mixed  $result
+     * @return bool
+     */
+    private static function isErrorResult(string $handler, $result) : bool {
+        if(!is_array($result)){
+            return false;
+        }
+
+        if(isset($result['error'])){
+            return true;
+        }
+
+        return empty($result) && in_array($handler, self::EMPTY_RESULT_IS_ERROR, true);
     }
 
     /**

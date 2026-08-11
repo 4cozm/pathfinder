@@ -523,22 +523,45 @@ class CharacterModel extends AbstractPathfinderModel {
 
         // clear data with "log" as well!
         parent::clearCacheDataWithPrefix(self::DATA_CACHE_KEY_LOG);
+        $this->clearLogCacheData();
+    }
+
+    /**
+     * cache key for the getData() log payload
+     *
+     * Deliberately NOT the AbstractModel getCacheKey()/getCacheData() path. Those go through
+     * $f3->set()/$f3->exists(), and F3 writes the hive unconditionally (base.php:437) while
+     * reading the hive *before* Cache (base.php:354). The hive copy carries no TTL, so in the
+     * standalone daemon — one \Base::instance() held for the life of a while(true) process —
+     * the entry never expires and is only ever invalidated by that same process. A location
+     * written by a php-fpm worker therefore never reached the daemon, which kept re-broadcasting
+     * its own months-old snapshot. Going straight to Cache makes Redis the single source of
+     * truth, so a clear from any process is seen by all of them.
+     * @return string|null
+     */
+    protected function getLogCacheKey() : ?string {
+        return ($this->_id > 0) ? 'pf_character_log_data_' . (string)$this->_id : null;
     }
 
     /**
      * read the cached getData() log payload
      *
      * The entry is stored as ['stamp' => <unix ts of character_log.updated>, 'data' => <payload>]
-     * so writes can be ordered — see writeLogCacheData(). Entries written before that wrapper
-     * existed are bare payloads and are returned as-is.
+     * so writes can be ordered — see writeLogCacheData(). Anything else (e.g. a bare payload
+     * written by an older release into a now-unused key) counts as a miss.
      * @return mixed|null
      */
     protected function readLogCacheData(){
-        $cached = $this->getCacheData(self::DATA_CACHE_KEY_LOG);
-        if(is_array($cached) && array_key_exists('data', $cached)){
-            return $cached['data'];
+        if(is_null($cacheKey = $this->getLogCacheKey())){
+            return null;
         }
-        return $cached;
+
+        $cached = null;
+        if(!\Cache::instance()->exists($cacheKey, $cached)){
+            return null;
+        }
+
+        return (is_array($cached) && array_key_exists('data', $cached)) ? $cached['data'] : null;
     }
 
     /**
@@ -546,23 +569,28 @@ class CharacterModel extends AbstractPathfinderModel {
      *
      * Without this guard the cache is a plain last-writer-wins slot: a process that read
      * character_log at t1 can overwrite the entry a process that read it at t2 > t1 already
-     * stored, and the stale position is then re-broadcast to every map client for up to
-     * DEFAULT_CACHE_TTL seconds. That is the position "rollback" — the character snaps back
-     * to a system it left minutes ago while standing still.
+     * stored, and the stale position is then re-broadcast to every map client. That is the
+     * position "rollback" — the character snaps back to a system it left while standing still.
      *
      * @param mixed $logData  payload from CharacterLogModel::getData()
      * @param mixed $updated  character_log.updated of the row $logData was built from
      * @return mixed the snapshot that should actually be sent to clients (ours, or the newer cached one)
      */
     protected function writeLogCacheData($logData, $updated){
-        $stamp = strtotime((string)$updated);
-        if($stamp === false){
-            // no usable timestamp -> cannot order this write, keep the old behaviour
-            $stamp = time();
+        if(is_null($cacheKey = $this->getLogCacheKey())){
+            return $logData;
         }
 
-        $cached = $this->getCacheData(self::DATA_CACHE_KEY_LOG);
+        $stamp = strtotime((string)$updated);
+        if($stamp === false){
+            // unusable timestamp -> lose every comparison rather than win them all
+            $stamp = 0;
+        }
+
+        $cache = \Cache::instance();
+        $cached = null;
         if(
+            $cache->exists($cacheKey, $cached) &&
             is_array($cached) &&
             array_key_exists('data', $cached) &&
             (int)($cached['stamp'] ?? 0) > $stamp
@@ -572,9 +600,19 @@ class CharacterModel extends AbstractPathfinderModel {
             return $cached['data'];
         }
 
-        $this->updateCacheData(['stamp' => $stamp, 'data' => $logData], self::DATA_CACHE_KEY_LOG);
+        $cache->set($cacheKey, ['stamp' => $stamp, 'data' => $logData], self::DEFAULT_CACHE_TTL);
 
         return $logData;
+    }
+
+    /**
+     * drop the cached getData() log payload
+     * -> public so CharacterLogModel's save/erase hooks can invalidate it
+     */
+    public function clearLogCacheData(){
+        if(!is_null($cacheKey = $this->getLogCacheKey())){
+            \Cache::instance()->clear($cacheKey);
+        }
     }
 
     /**
@@ -1302,6 +1340,11 @@ class CharacterModel extends AbstractPathfinderModel {
 
                             $this->characterLog = $characterLog;
                             $this->logUpdatePersisted = true;
+
+                            // belt and braces: the save hook only invalidates when it can see
+                            // the write, and this process is about to broadcast. Never let a
+                            // caller read a payload older than the row it just wrote.
+                            $this->clearLogCacheData();
                         }
                     }else{
                         // systemId should always exists
@@ -1312,8 +1355,20 @@ class CharacterModel extends AbstractPathfinderModel {
                     $deleteLog = true;
                 }
             }else{
-                // access token request failed
-                $deleteLog = true;
+                // Access token request failed. getAccessToken() returns false both for a dead
+                // refresh token *and* for a transient login.eveonline.com 5xx/timeout, and we
+                // cannot tell them apart here. Deleting on the transient case is the same
+                // map-vanish bug getOnlineState() fixes one branch up, so give the character a
+                // grace period: only drop the log once it is stale enough that the cleanup cron
+                // would have taken it anyway.
+                $currentLog = $this->getLog();
+                $logAge = ($currentLog && !empty($currentLog->updated)) ? (time() - strtotime($currentLog->updated)) : PHP_INT_MAX;
+
+                if($logAge > self::getLogInactiveTime()){
+                    $deleteLog = true;
+                }else{
+                    \Exodus4D\Pathfinder\Lib\Metrics::counter('pf_tracking_token_unavailable_total');
+                }
             }
         }else{
             // character deactivated location logging
@@ -1330,7 +1385,10 @@ class CharacterModel extends AbstractPathfinderModel {
         if($deleteLog){
             // only counts as "persisted" if there really was a log to erase — otherwise this
             // is a no-op and callers must not treat it as a change worth broadcasting
-            $this->logUpdatePersisted = $this->deleteLog() || $this->logUpdatePersisted;
+            if($this->deleteLog()){
+                $this->logUpdatePersisted = true;
+                $this->clearLogCacheData();
+            }
         }
 
         return $this;

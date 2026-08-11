@@ -222,6 +222,13 @@ class CharacterLogModel extends AbstractPathfinderModel {
         // check if any "relevant" column has changed
         if(!empty($this->fieldChanges)){
             $self->clearCacheData();
+        }elseif(is_object($this->characterId)){
+            // fieldChanges only covers "activity-log" columns, so a save that merely touched
+            // `updated` (markUpdated) left the cached getData() log payload in place. In a
+            // long-lived process that stale payload is then re-broadcast forever. The full
+            // clearCacheData() is overkill here (nothing user-visible changed) — just drop
+            // the log payload so the next read comes from the row we just wrote.
+            $this->characterId->clearLogCacheData();
         }
     }
 
@@ -245,6 +252,7 @@ class CharacterLogModel extends AbstractPathfinderModel {
         if(is_object($this->characterId)){
             // characterId relation could be deleted by cron therefore check again first...
             $this->characterId->clearCacheDataWithPrefix(CharacterModel::DATA_CACHE_KEY_LOG);
+            $this->characterId->clearLogCacheData();
 
             // broadcast updated character data (with changed log data)
             $this->characterId->broadcastCharacterUpdate();
