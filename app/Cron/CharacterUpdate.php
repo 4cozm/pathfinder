@@ -73,11 +73,15 @@ class CharacterUpdate extends AbstractCron
                  */
                 if (is_object($characterLog->characterId)) {
                     if ($accessToken = $characterLog->characterId->getAccessToken()) {
-                        if ($characterLog->characterId->isOnline($accessToken)) {
+                        // null = ESI가 답을 못 준 것(주로 /online/ 502). 오프라인으로 단정해
+                        // 지우면 캐릭터가 맵에서 사라졌다가 다음 폴링에 다시 나타난다.
+                        // 판정을 보류하면 updated가 그대로라 다음 실행에서 다시 선택된다.
+                        $onlineState = $characterLog->characterId->getOnlineState($accessToken);
+                        if ($onlineState === true) {
                             // force characterLog as "updated" even if no changes were made
                             $characterLog->touch('updated');
                             $characterLog->save();
-                        } else {
+                        } elseif ($onlineState === false) {
                             $characterLog->erase();
                         }
                     } else {
@@ -222,7 +226,12 @@ class CharacterUpdate extends AbstractCron
                     $character->updateLog(['markUpdated' => true]);
 
                     // ✅ websocket에 캐릭터 데이터 push (mapSubscriptions 갱신의 핵심)
-                    $character->broadcastCharacterUpdate();
+                    // 단, updateLog()가 실제로 뭔가 쓴 경우에만. 아무것도 안 쓴 폴링에서
+                    // 방송하면 getData()의 LOG 캐시(최대 120초)를 그대로 다시 뿌려서
+                    // 가만히 있는 캐릭터가 옛 성계로 되돌아간 것처럼 보인다.
+                    if($character->logUpdatePersisted()){
+                        $character->broadcastCharacterUpdate();
+                    }
 
                     $updated++;
                 } catch (\Throwable $e) {
@@ -359,8 +368,13 @@ class CharacterUpdate extends AbstractCron
                     }
 
                     // 3) WS 캐릭 업데이트 push
+                    //    updateLog()가 실제로 저장/삭제한 경우에만 방송한다. 스킵된 폴링
+                    //    (freshness gate / GET_LOCK busy / throttle / ESI 실패)에서 방송하면
+                    //    120초짜리 LOG 캐시가 그대로 다시 나가서 위치가 롤백돼 보인다.
                     try {
-                        $character->broadcastCharacterUpdate();
+                        if($character->logUpdatePersisted()){
+                            $character->broadcastCharacterUpdate();
+                        }
                     } catch (\Throwable $e) {
                         error_log("[daemon][char] id={$cid} skip=BROADCAST_FAIL msg=" . $e->getMessage());
                         $errors++;

@@ -68,11 +68,13 @@ class CcpClient extends AbstractClient {
             $endpoint = $name;
         }
 
+        $errorCount = self::countErrors($name, $return);
+
         if($redis = $this->getRedis()){
             $bucketId = floor($startTime / 5);
             $key = 'PF_ESI_METRICS_' . $bucketId;
-            
-            $isError = isset($return['error']) ? 1 : 0;
+
+            $isError = $errorCount > 0 ? 1 : 0;
             $isSlow = ($duration > 1.5) ? 1 : 0; // Use a more aggressive 'slow' threshold for pressure signal
 
             $redis->hIncrBy($key, 'total', 1);
@@ -89,11 +91,42 @@ class CcpClient extends AbstractClient {
         // Prometheus 노출용 (기존 5초 버킷은 backpressure 전용이라 유지)
         // $endpoint = ESI 핸들러명 (getCharacterLocation 등) → 유한 카디널리티
         Metrics::histogram('pf_esi_request_duration_seconds', ['endpoint' => $endpoint], $duration, Metrics::BUCKETS_OUTBOUND);
-        if(isset($return['error'])){
-            Metrics::counter('pf_esi_errors_total', ['endpoint' => $endpoint]);
+        if($errorCount > 0){
+            Metrics::counter('pf_esi_errors_total', ['endpoint' => $endpoint], $errorCount);
         }
 
         return $return;
+    }
+
+    /**
+     * count failed sub-responses in a client return value
+     *
+     * sendBatch() returns a *list* of per-request results ([result0, result1, ...]), so the
+     * plain isset($return['error']) check this used to do never matched a batch. The
+     * location+ship batch is our highest-volume call and it was reporting a flat zero
+     * errors, which made "is it ESI or us?" impossible to answer from the metrics.
+     *
+     * @param string $name  the client method that was called (send / sendBatch / ...)
+     * @param mixed  $return
+     * @return int
+     */
+    private static function countErrors(string $name, $return) : int {
+        if(!is_array($return)){
+            return 0;
+        }
+
+        if($name !== 'sendBatch'){
+            return isset($return['error']) ? 1 : 0;
+        }
+
+        $errors = 0;
+        foreach($return as $result){
+            if(is_array($result) && isset($result['error'])){
+                $errors++;
+            }
+        }
+
+        return $errors;
     }
 
     /**

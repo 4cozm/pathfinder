@@ -117,6 +117,18 @@ class CharacterModel extends AbstractPathfinderModel {
     private $allowKickChange = false;
 
     /**
+     * whether the last updateLog() call actually persisted something (save or erase).
+     *
+     * updateLog() bails out without touching the DB far more often than it runs:
+     * freshness gate, GET_LOCK contention, backpressure throttle, ESI failure.
+     * Callers that re-broadcast character data must check this — broadcasting after a
+     * no-op push the *cached* (possibly older) log snapshot to every map client, which
+     * is what made a stationary character bounce between two systems.
+     * @var bool
+     */
+    private $logUpdatePersisted = false;
+
+    /**
      * enables change for "banned" column
      * -> see ban();
      * @var bool
@@ -294,10 +306,11 @@ class CharacterModel extends AbstractPathfinderModel {
         }
 
         if($addLogData){
-            if(is_null($logData = $this->getCacheData(self::DATA_CACHE_KEY_LOG))){
+            if(is_null($logData = $this->readLogCacheData())){
                 if($logModel = $this->getLog()){
-                    $logData = $logModel->getData();
-                    $this->updateCacheData($logData, self::DATA_CACHE_KEY_LOG);
+                    // writeLogCacheData() may hand back a *newer* snapshot that another
+                    // process cached while we were reading this one -> always use its return
+                    $logData = $this->writeLogCacheData($logModel->getData(), $logModel->updated);
                 }
             }
 
@@ -510,6 +523,67 @@ class CharacterModel extends AbstractPathfinderModel {
 
         // clear data with "log" as well!
         parent::clearCacheDataWithPrefix(self::DATA_CACHE_KEY_LOG);
+    }
+
+    /**
+     * read the cached getData() log payload
+     *
+     * The entry is stored as ['stamp' => <unix ts of character_log.updated>, 'data' => <payload>]
+     * so writes can be ordered — see writeLogCacheData(). Entries written before that wrapper
+     * existed are bare payloads and are returned as-is.
+     * @return mixed|null
+     */
+    protected function readLogCacheData(){
+        $cached = $this->getCacheData(self::DATA_CACHE_KEY_LOG);
+        if(is_array($cached) && array_key_exists('data', $cached)){
+            return $cached['data'];
+        }
+        return $cached;
+    }
+
+    /**
+     * cache the getData() log payload, but never let an older snapshot replace a newer one.
+     *
+     * Without this guard the cache is a plain last-writer-wins slot: a process that read
+     * character_log at t1 can overwrite the entry a process that read it at t2 > t1 already
+     * stored, and the stale position is then re-broadcast to every map client for up to
+     * DEFAULT_CACHE_TTL seconds. That is the position "rollback" — the character snaps back
+     * to a system it left minutes ago while standing still.
+     *
+     * @param mixed $logData  payload from CharacterLogModel::getData()
+     * @param mixed $updated  character_log.updated of the row $logData was built from
+     * @return mixed the snapshot that should actually be sent to clients (ours, or the newer cached one)
+     */
+    protected function writeLogCacheData($logData, $updated){
+        $stamp = strtotime((string)$updated);
+        if($stamp === false){
+            // no usable timestamp -> cannot order this write, keep the old behaviour
+            $stamp = time();
+        }
+
+        $cached = $this->getCacheData(self::DATA_CACHE_KEY_LOG);
+        if(
+            is_array($cached) &&
+            array_key_exists('data', $cached) &&
+            (int)($cached['stamp'] ?? 0) > $stamp
+        ){
+            // somebody cached a fresher snapshot while we were building ours -> theirs wins
+            \Exodus4D\Pathfinder\Lib\Metrics::counter('pf_tracking_log_cache_regress_blocked_total');
+            return $cached['data'];
+        }
+
+        $this->updateCacheData(['stamp' => $stamp, 'data' => $logData], self::DATA_CACHE_KEY_LOG);
+
+        return $logData;
+    }
+
+    /**
+     * whether the last updateLog() call actually wrote to (or erased) character_log
+     * -> see $logUpdatePersisted
+     * @return bool
+     */
+    public function logUpdatePersisted() : bool {
+        return $this->logUpdatePersisted;
     }
 
     /**
@@ -870,18 +944,36 @@ class CharacterModel extends AbstractPathfinderModel {
 
     /**
      * check online state from ESI
+     * -> treats an unusable ESI response as "offline". Only use where that is acceptable;
+     *    anything that deletes data on "offline" must use getOnlineState() instead.
      * @param string $accessToken
      * @return bool
      */
     public function isOnline(string $accessToken) : bool {
-        $isOnline = false;
+        return $this->getOnlineState($accessToken) === true;
+    }
+
+    /**
+     * online state from ESI, with "could not tell" kept distinct from "offline"
+     *
+     * /characters/{id}/online/ is by far our flakiest endpoint (logs/esi_requests.log:
+     * ~6.4k 502s, and the top frame in php_slow.log is this very call retrying past 5s).
+     * The ESI client maps any failed response to an empty array, so the old code read that
+     * as "character is offline" and deleted the character log — the character silently
+     * vanished from the map until the next successful poll.
+     *
+     * @param string $accessToken
+     * @return bool|null true = online, false = confirmed offline, null = ESI did not answer
+     */
+    public function getOnlineState(string $accessToken) : ?bool {
         $onlineData = $this->getOnlineData($accessToken);
 
-        if($onlineData['online'] === true){
-            $isOnline = true;
+        if(!is_array($onlineData) || !array_key_exists('online', $onlineData)){
+            \Exodus4D\Pathfinder\Lib\Metrics::counter('pf_tracking_online_unknown_total');
+            return null;
         }
 
-        return $isOnline;
+        return $onlineData['online'] === true;
     }
 
     /**
@@ -924,11 +1016,16 @@ class CharacterModel extends AbstractPathfinderModel {
      *   1. freshness gate — skip the poll if the log is fresher than the ESI cache window
      *   2. per-character DB named lock — a second updater skips instead of racing the first
      *
+     * Both guards return early *without* writing anything. Callers must therefore consult
+     * logUpdatePersisted() before re-broadcasting character data — see $logUpdatePersisted.
+     *
      * @param array $additionalOptions (optional) request options for cURL request
      * @return CharacterModel
      * @throws \Exception
      */
     public function updateLog($additionalOptions = []) : self {
+        $this->logUpdatePersisted = false;
+
         // guards only apply when an ESI poll would actually happen
         // (otherwise updateLogUnsafe() must still run its deleteLog cleanup paths)
         if(
@@ -954,6 +1051,7 @@ class CharacterModel extends AbstractPathfinderModel {
                 if(empty($lockRes[0]['acquired'])){
                     // another process is updating this character right now
                     // -> its data is at least as fresh as ours would be
+                    \Exodus4D\Pathfinder\Lib\Metrics::counter('pf_tracking_lock_busy_total');
                     return $this;
                 }
 
@@ -1003,7 +1101,16 @@ class CharacterModel extends AbstractPathfinderModel {
             }
             // Try to pull data from API
             if($accessToken = $this->getAccessToken()){
-                if($this->isOnline($accessToken)){
+                $onlineState = $this->getOnlineState($accessToken);
+
+                if(is_null($onlineState)){
+                    // ESI could not tell us. Do NOT fall through to the offline branch:
+                    // deleting the log here makes the character disappear from the map on
+                    // every /online/ 502, and the next poll puts it straight back.
+                    return $this;
+                }
+
+                if($onlineState){
                     // location + ship 을 병렬(sendBatch) 요청.
                     // 순차 호출은 서울→ESI 왕복(각 0.4~0.8s)이 합산돼 폴링 지연의 주범이었다.
                     // online 게이트는 유지 — 오프라인 캐릭터에 불필요한 ESI 호출(rate limit 토큰)을
@@ -1165,7 +1272,7 @@ class CharacterModel extends AbstractPathfinderModel {
                             }else{
                                 // ship data should never be empty -> keep current one
                                 //unset($logData['ship']);
-                                $invalidResponse = true;
+                                $invalidResponse = 'ship';
                             }
 
                             // get "more" data for shipTypeId
@@ -1194,10 +1301,11 @@ class CharacterModel extends AbstractPathfinderModel {
                             $characterLog->save();
 
                             $this->characterLog = $characterLog;
+                            $this->logUpdatePersisted = true;
                         }
                     }else{
                         // systemId should always exists
-                        $invalidResponse = true;
+                        $invalidResponse = 'location';
                     }
                 }else{
                     // user is in-game offline
@@ -1212,8 +1320,17 @@ class CharacterModel extends AbstractPathfinderModel {
             $deleteLog = true;
         }
 
+        if($invalidResponse !== false){
+            // ESI answered, but with a body we cannot use (e.g. /ship/ 404, /location/ without a
+            // system). We deliberately keep the previous log instead of guessing — this counter
+            // exists so the rate is visible; it used to be assigned and never read.
+            \Exodus4D\Pathfinder\Lib\Metrics::counter('pf_esi_invalid_response_total', ['field' => $invalidResponse]);
+        }
+
         if($deleteLog){
-            $this->deleteLog();
+            // only counts as "persisted" if there really was a log to erase — otherwise this
+            // is a no-op and callers must not treat it as a change worth broadcasting
+            $this->logUpdatePersisted = $this->deleteLog() || $this->logUpdatePersisted;
         }
 
         return $this;
@@ -1682,10 +1799,13 @@ class CharacterModel extends AbstractPathfinderModel {
     /**
      * delete current location
      */
-    protected function deleteLog(){
+    protected function deleteLog() : bool {
         if($characterLog = $this->getLog()){
             $characterLog->erase();
+            return true;
         }
+
+        return false;
     }
 
     /**
