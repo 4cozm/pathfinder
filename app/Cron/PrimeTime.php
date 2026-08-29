@@ -7,8 +7,9 @@ use Exodus4D\Pathfinder\Model\Pathfinder;
 use Exodus4D\Pathfinder\Controller\LogController;
 
 /**
- * derives a "prime time" indicator (zKillboard killmail history) for occupied/hostile
- * systems. Picked up by the existing once-a-minute "php index.php /cron" crontab
+ * derives a "prime time" indicator (zKillboard killmail history) for active systems,
+ * occupied/hostile systems swept first. Picked up by the existing once-a-minute
+ * "php index.php /cron" crontab
  * (already baked into the pf image, reads cron.ini) -> NOT the persistent standalone
  * daemon loop. That loop shares one long-lived DB connection across every tick, and
  * running this here empirically left real-table SELECTs silently returning empty
@@ -27,8 +28,9 @@ class PrimeTime extends AbstractCron {
     const STATUS_ID_HOSTILE = 4;
 
     /**
-     * fetch/refresh prime-time data for a small batch of occupied/hostile systems
-     * -> never-fetched systems are prioritized over stale refreshes
+     * fetch/refresh prime-time data for a small batch of active systems -> occupied/hostile
+     * systems are always swept before any other status, and within each of those two tiers
+     * never-fetched systems are prioritized over stale refreshes
      * >> php index.php "/cron/sweepPrimeTimes"
      * @param \Base $f3
      * @throws \Exception
@@ -53,9 +55,9 @@ class PrimeTime extends AbstractCron {
                     `system` `sys`
                 WHERE
                     `sys`.`active` = 1 AND
-                    `sys`.`statusId` IN (:occupied, :hostile) AND
                     (`sys`.`zkbCheckedAt` IS NULL OR TIMESTAMPDIFF(SECOND, `sys`.`zkbCheckedAt`, NOW()) > :refreshInterval)
                 ORDER BY
+                    `sys`.`statusId` NOT IN (:occupied, :hostile),
                     `sys`.`zkbCheckedAt` IS NULL DESC, `sys`.`zkbCheckedAt` ASC
                 LIMIT " . max(1, $batchSize);
 

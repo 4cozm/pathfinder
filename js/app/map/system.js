@@ -863,13 +863,11 @@ define([
         let headInfoLeft = [];
         let headInfoRight = [];
 
-        // "prime time" indicator -> only meaningful for confirmed-active (occupied/hostile) systems
-        let statusName = Util.getObjVal(data, 'status.name');
-        if(statusName === 'occupied' || statusName === 'hostile'){
-            let primeTimeEl = getPrimeTimeElement(data);
-            if(primeTimeEl){
-                headInfoLeft.push(primeTimeEl);
-            }
+        // "prime time" indicator -> shown for any system with fetched data (getPrimeTimeElement()
+        // itself returns null when there's nothing valid to show)
+        let primeTimeEl = getPrimeTimeElement(data);
+        if(primeTimeEl){
+            headInfoLeft.push(primeTimeEl);
         }
 
         if(data.drifter){
@@ -940,8 +938,7 @@ define([
      */
     let updatePrimeTime = (systemEl, data) => {
         let existingEl = systemEl.find('.' + config.systemHeadPrimeTimeClass);
-        let statusName = Util.getObjVal(data, 'status.name');
-        let newEl = (statusName === 'occupied' || statusName === 'hostile') ? getPrimeTimeElement(data) : null;
+        let newEl = getPrimeTimeElement(data);
 
         if(newEl){
             if(existingEl.length){
