@@ -15,6 +15,7 @@ namespace Exodus4D\Pathfinder\Controller;
 
 use Exodus4D\Pathfinder\Controller\Ccp\Sso;
 use Exodus4D\Pathfinder\Lib\Config;
+use Exodus4D\Pathfinder\Model\Pathfinder\AllianceMapModel;
 use Exodus4D\Pathfinder\Model\Pathfinder\CharacterModel;
 use Exodus4D\Pathfinder\Model\Pathfinder\CorporationModel;
 use Exodus4D\Pathfinder\Model\Pathfinder\MapModel;
@@ -30,6 +31,7 @@ class Admin extends Controller{
     const ERROR_SSO_CHARACTER_ROLES                 = 'Insufficient in-game roles. "%s" requires at least one of these corp roles: %s.';
 
     const LOG_TEXT_KICK_BAN                         = '%s "%s" from corporation "%s", by "%s"';
+    const LOG_TEXT_KICK_BAN_REFUSED                 = 'REFUSED %s "%s" from corporation "%s", by "%s" (target role "%s")';
 
     const KICK_OPTIONS = [
         5 => '5m',
@@ -45,14 +47,17 @@ class Admin extends Controller{
      * @return bool
      * @throws \Exception
      */
-    function beforeroute(\Base $f3, $params): bool {
+    #[\Override]
+    function beforeroute(\Base $f3,  array $params): bool {
         $return = parent::beforeroute($f3, $params);
 
         $f3->set('tplPage', 'login');
+        $f3->set('tplLogged', false);
 
         if($character = $this->getAdminCharacter($f3)){
             $f3->set('tplLogged', true);
             $f3->set('character', $character);
+            $f3->set('tplAdminToken', self::getCsrfToken($f3));
             // dispatch() 호출 제거: F3의 라우팅 시스템이 자동으로 dispatch()를 호출하므로 여기서 호출하면 두 번 실행됨
         }
 
@@ -74,9 +79,15 @@ class Admin extends Controller{
      * event handler after routing
      * @param \Base $f3
      */
-    public function afterroute(\Base $f3) {
+    #[\Override]
+    public function afterroute(\Base $f3): void {
         // js view (file)
         $f3->set('tplJsView', 'admin');
+        if(!$f3->exists('tplCharacterId')) $f3->set('tplCharacterId', null);
+        if(!$f3->exists('tplNotification')) $f3->set('tplNotification', null);
+        if(!$f3->exists('registrationStatusButton')) $f3->set('registrationStatusButton', '');
+        if(!$f3->exists('registrationStatusTitle')) $f3->set('registrationStatusTitle', '');
+        if(!$f3->exists('SESSION.SSO.ERROR')) $f3->set('SESSION.SSO.ERROR', null);
 
         // render view
         echo \Template::instance()->render( Config::getPathfinderData('view.index') );
@@ -93,7 +104,7 @@ class Admin extends Controller{
      * @return CharacterModel|null
      * @throws \Exception
      */
-    protected function getAdminCharacter(\Base $f3){
+    protected function getAdminCharacter(\Base $f3): ?\Exodus4D\Pathfinder\Model\Pathfinder\CharacterModel{
         $adminCharacter = null;
         if( !$f3->exists(Sso::SESSION_KEY_SSO_ERROR) ){
             if( $character = $this->getCharacter(0) ){
@@ -125,28 +136,43 @@ class Admin extends Controller{
     }
 
     /**
-     * [SECURITY][CSRF] 상태 변경(mutating) 관리자 액션에 대한 same-origin 검증.
-     * 세션 쿠키가 SameSite=Lax 라서 cross-site "최상위 GET 네비게이션"은 쿠키를 그대로 실어 보낼 수 있다.
-     * kick/ban/map delete/ACL remove/spydetect delete 등은 UI에서 GET <a> 링크(또는 GET XHR)로 트리거되므로
-     * POST-only 로 강제하면 정상 흐름이 깨진다. 대신 요청의 Origin/Referer host 가 앱 host 와 일치하는지
-     * 확인하여 cross-site 로 유발된 변경을 차단한다(정상 관리 UI 는 항상 same-origin 이므로 통과한다).
-     * 불일치하거나 둘 다 없으면 403 후 즉시 종료한다.
-     * @param \Base $f3
+     * [SECURITY][CSRF] 상태를 바꾸지 않는 조회용 JSON 엔드포인트 목록.
+     * 여기에 없는 모든 관리자 액션은 POST + 세션 토큰(isValidCsrfPost())이 필요하다.
+     * -> spydetect/enrich 는 ESI 조회 결과(이름/코퍼)를 DB에 캐시만 한다.
+     * @param string[] $parts URL parts
+     * @return bool
      */
-    protected function assertSameOrigin(\Base $f3): void {
-        $appHost = preg_replace('/:\d+$/', '', (string)$f3->get('HEADERS.Host'));
-        $source  = (string)$f3->get('HEADERS.Origin');
-        if($source === ''){
-            $source = (string)$f3->get('HEADERS.Referer');
-        }
-        $sourceHost = $source !== '' ? parse_url($source, PHP_URL_HOST) : null;
+    protected static function isReadOnlyAction(array $parts) : bool {
+        return match($parts[0] . '/' . ($parts[1] ?? '')){
+            'settings/corp'     => ($parts[2] ?? '') === 'info',
+            'members/info',
+            'spydetect/data',
+            'spydetect/enrich'  => true,
+            'spydetect/issuer'  => ($parts[3] ?? '') === 'characters',
+            default             => false
+        };
+    }
 
-        if($appHost === '' || !is_string($sourceHost) || strcasecmp($sourceHost, $appHost) !== 0){
-            $f3->status(403);
-            header('Content-Type: application/json; charset=utf-8');
-            echo json_encode(['ok' => false, 'message' => 'Forbidden: cross-origin request rejected'], JSON_UNESCAPED_UNICODE);
-            exit;
+    /**
+     * get corporation for a character (by ESI affiliation)
+     * -> Sso->getCharacterData() no longer returns corporation data (v3)
+     * @param int $characterId
+     * @return CorporationModel|null
+     * @throws \Exception
+     */
+    protected function getCorporationByCharacterId(int $characterId) : ?CorporationModel {
+        $affiliationData = $this->getF3()->ccpClient()->send('getCharactersAffiliation', [$characterId]);
+        if($corporationId = (int)($affiliationData[0]['corporation']['id'] ?? 0)){
+            /**
+             * @var CorporationModel $corporation
+             */
+            $corporation = CorporationModel::getNew('CorporationModel');
+            $corporation->getById($corporationId, 0);
+            if($corporation->valid()){
+                return $corporation;
+            }
         }
+        return null;
     }
 
     /**
@@ -156,15 +182,29 @@ class Admin extends Controller{
      * @param null $character
      * @throws \Exception
      */
-    public function dispatch(\Base $f3, $params, $character = null){
+    public function dispatch(\Base $f3,  array $params, mixed $character = null): void{
         // beforeroute에서 설정한 character 객체를 가져옴
         $character = $f3->get('character');
         if($character instanceof CharacterModel){
             // user logged in
-            $parts = array_values(array_filter(array_map('strtolower', explode('/', $params['*']))));
-            $f3->set('tplPage', $parts[0]);
+            $parts = array_values(array_filter(array_map(strtolower(...), explode('/', (string) $params['*']))));
+            $f3->set('tplPage', $parts[0] ?? 'settings');
 
-            switch($parts[0]){
+            // actions (e.g. /admin/members/ban/…) change state -> POST with session token only (CSRF)
+            // -> read-only JSON endpoints (GET) are excluded
+            if(isset($parts[1]) && !self::isReadOnlyAction($parts) && !self::isValidCsrfPost($f3)){
+                if($parts[0] === 'spydetect'){
+                    // called by XHR -> no redirect
+                    $f3->status(403);
+                    header('Content-Type: application/json; charset=utf-8');
+                    echo json_encode(['ok' => false, 'message' => '세션 토큰이 유효하지 않습니다. 페이지를 새로고침하세요.'], JSON_UNESCAPED_UNICODE);
+                    exit;
+                }
+                $f3->reroute('@admin(@*=/' . $parts[0] . ')');
+                return;
+            }
+
+            switch($parts[0] ?? 'settings'){
                 case 'settings':
                     // settings(ACL) 페이지: SUPER는 전체 수정, CORPORATION(매니저)은 읽기 전용
                     if(!in_array($character->roleId->name, ['SUPER', 'CORPORATION'], true)){
@@ -190,10 +230,8 @@ class Admin extends Controller{
                         }
 
                         // [AI NOTE] HTML form 은 항상 POST + array_merge. GET 은 프록시(Traefik)에서 유실될 수 있음.
-                        $values = array_merge((array)$f3->get('GET'), (array)$f3->get('POST'));
-
-                        // [SECURITY][CSRF] save/remove(상태 변경) 실행 전 same-origin 검증
-                        $this->assertSameOrigin($f3);
+                        // (POST + 세션 토큰 검증은 dispatch() 앞부분에서 이미 끝났다)
+                        $values = (array)$f3->get('POST');
 
                         if($parts[1] === 'corp'){
                             switch($action){
@@ -215,46 +253,40 @@ class Admin extends Controller{
                     $this->initSettings($f3, $character);
                     break;
                 case 'members':
-                    switch($parts[1]){
+                    switch($parts[1] ?? null){
                         case 'kick':
-                            // [SECURITY][CSRF] 상태 변경 전 same-origin 검증
-                            $this->assertSameOrigin($f3);
-                            $objectId = (int)$parts[2];
-                            $value  = (int)$parts[3];
+                            $objectId = (int)($parts[2] ?? 0);
+                            $value  = (int)($parts[3] ?? 0);
                             $this->kickCharacter($character, $objectId, $value);
 
                             $f3->reroute('@admin(@*=/' . $parts[0] . ')');
                             break;
                         case 'ban':
-                            // [SECURITY][CSRF] 상태 변경 전 same-origin 검증
-                            $this->assertSameOrigin($f3);
-                            $objectId = (int)$parts[2];
-                            $value  = (int)$parts[3];
+                            $objectId = (int)($parts[2] ?? 0);
+                            $value  = (int)($parts[3] ?? 0);
                             $this->banCharacter($character, $objectId, $value);
+
+                            $f3->reroute('@admin(@*=/' . $parts[0] . ')');
                             break;
                         case 'info':
                             // GET /admin/members/info/{uid} — ESI 캐릭터 정보 JSON 반환
-                            $this->getMemberInfo($f3, (int)$parts[2]);
+                            $this->getMemberInfo($f3, (int)($parts[2] ?? 0));
                             return;
                     }
                     $f3->set('tplKickOptions', self::KICK_OPTIONS);
                     $this->initMembers($f3, $character);
                     break;
                 case 'maps':
-                    switch($parts[1]){
+                    switch($parts[1] ?? null){
                         case 'active':
-                            // [SECURITY][CSRF] 상태 변경 전 same-origin 검증
-                            $this->assertSameOrigin($f3);
-                            $objectId = (int)$parts[2];
-                            $value  = (int)$parts[3];
+                            $objectId = (int)($parts[2] ?? 0);
+                            $value  = (int)($parts[3] ?? 0);
                             $this->activateMap($character, $objectId, $value);
 
                             $f3->reroute('@admin(@*=/' . $parts[0] . ')');
                             break;
                         case 'delete':
-                            // [SECURITY][CSRF] 상태 변경 전 same-origin 검증
-                            $this->assertSameOrigin($f3);
-                            $objectId = (int)$parts[2];
+                            $objectId = (int)($parts[2] ?? 0);
                             $this->deleteMap($character, $objectId);
                             $f3->reroute('@admin(@*=/' . $parts[0] . ')');
                             break;
@@ -282,8 +314,6 @@ class Admin extends Controller{
                     if (isset($parts[1]) && $parts[1] === 'issuer' && isset($parts[2]) && ctype_digit($parts[2])
                         && isset($parts[3]) && $parts[3] === 'character' && isset($parts[4]) && ctype_digit($parts[4])
                         && isset($parts[5]) && $parts[5] === 'delete') {
-                        // [SECURITY][CSRF] 상태 변경(관계 삭제) 전 same-origin 검증
-                        $this->assertSameOrigin($f3);
                         $this->spydetectDeleteCharacter($f3, (int)$parts[2], (int)$parts[4]);
                         return;
                     }
@@ -417,14 +447,13 @@ class Admin extends Controller{
     /**
      * kick or revoke a character
      */
-    protected function kickCharacter(CharacterModel $character, $kickCharacterId, $minutes){
+    protected function kickCharacter(CharacterModel $character, $kickCharacterId, $minutes): void {
         $kickOptions = self::KICK_OPTIONS;
         $minKickTime = key($kickOptions) ;
-        end($kickOptions);
-        $maxKickTime = key($kickOptions);
+        $maxKickTime = array_key_last($kickOptions);
         $minutes = in_array($minutes, range($minKickTime, $maxKickTime)) ? $minutes : 0;
 
-        $kickCharacters = $this->filterValidCharacters($character, $kickCharacterId);
+        $kickCharacters = $this->filterValidCharacters($character, $kickCharacterId, $minutes ? 'KICK' : 'KICK REVOKE');
         foreach($kickCharacters as $kickCharacter){
             $kickCharacter->kick($minutes);
             $kickCharacter->save();
@@ -434,7 +463,7 @@ class Admin extends Controller{
                     self::LOG_TEXT_KICK_BAN,
                     $minutes ? 'KICK' : 'KICK REVOKE',
                     $kickCharacter->name,
-                    $kickCharacter->getCorporation()->name,
+                    $kickCharacter->getCorporation()?->name,
                     $character->name
                 )
             );
@@ -446,8 +475,8 @@ class Admin extends Controller{
      * @param int $banCharacterId
      * @param int $value
      */
-    protected function banCharacter(CharacterModel $character, $banCharacterId, $value){
-        $banCharacters = $this->filterValidCharacters($character, $banCharacterId);
+    protected function banCharacter(CharacterModel $character, $banCharacterId, $value): void {
+        $banCharacters = $this->filterValidCharacters($character, $banCharacterId, $value ? 'BAN' : 'BAN REVOKE');
         foreach($banCharacters as $banCharacter){
             $banCharacter->ban($value);
             $banCharacter->save();
@@ -457,7 +486,7 @@ class Admin extends Controller{
                     self::LOG_TEXT_KICK_BAN,
                     $value ? 'BAN' : 'BAN REVOKE',
                     $banCharacter->name,
-                    $banCharacter->getCorporation()->name,
+                    $banCharacter->getCorporation()?->name,
                     $character->name
                 )
             );
@@ -466,22 +495,40 @@ class Admin extends Controller{
 
     /**
      * checks whether a $character has admin access rights for $characterId
-     * -> must be in same corporation
+     * -> CORPORATION admins: same corporation, target without an admin role
      * @param CharacterModel $character
      * @param int $characterId
-     * @return array|\DB\CortexCollection
+     * @param string $action action name for the log of refused requests
+     * @return CharacterModel[]
      */
-    protected function filterValidCharacters(CharacterModel $character, $characterId){
+    protected function filterValidCharacters(CharacterModel $character, $characterId, string $action){
         $characters = [];
-        // check if kickCharacters belong to same Corp as admin character
-        // -> remove admin char from valid characters...
-        if( !empty($characterIds = array_diff([$characterId], [$character->_id])) ){
-            if($character->roleId->name === 'SUPER'){
-                if($filterCharacters = CharacterModel::getAll($characterIds)){
-                    $characters = $filterCharacters;
-                }
-            }else{
-                $characters = $character->getCorporation()->getCharacters($characterIds);
+        $filterCharacters = [];
+        // SUPER admins: any character, CORPORATION admins: characters of their corporation
+        if($character->roleId->name === 'SUPER'){
+            if($superCharacters = CharacterModel::getAll([$characterId])){
+                $filterCharacters = $superCharacters;
+            }
+        }elseif($corporation = $character->getCorporation()){
+            $filterCharacters = $corporation->getCharacters([$characterId]);
+        }
+
+        /** @var CharacterModel $filterCharacter */
+        foreach($filterCharacters as $filterCharacter){
+            // e.g. corporation admins must not kick/ban other admins, nobody kicks/bans themselves
+            if($character->canKickBan($filterCharacter)){
+                $characters[] = $filterCharacter;
+            }elseif((int)$filterCharacter->_id !== (int)$character->_id){
+                self::getLogger()->write(
+                    sprintf(
+                        self::LOG_TEXT_KICK_BAN_REFUSED,
+                        $action,
+                        $filterCharacter->name,
+                        $filterCharacter->getCorporation()?->name,
+                        $character->name,
+                        $filterCharacter->getRoleName()
+                    )
+                );
             }
         }
         return $characters;
@@ -492,7 +539,7 @@ class Admin extends Controller{
      * @param int $mapId
      * @param int $value
      */
-    protected function activateMap(CharacterModel $character, int $mapId, int $value){
+    protected function activateMap(CharacterModel $character, int $mapId, int $value): void {
         $maps = $this->filterValidMaps($character, $mapId);
         foreach($maps as $map){
             $map->setActive((bool)$value);
@@ -504,7 +551,7 @@ class Admin extends Controller{
      * @param CharacterModel $character
      * @param int $mapId
      */
-    protected function deleteMap(CharacterModel $character, int $mapId){
+    protected function deleteMap(CharacterModel $character, int $mapId): void {
         $maps = $this->filterValidMaps($character, $mapId);
         foreach($maps as $map){
             $map->erase();
@@ -524,7 +571,9 @@ class Admin extends Controller{
                 $maps = $filterMaps;
             }
         }else{
-            $maps = $character->getCorporation()->getMaps($mapId, ['addInactive' => true, 'ignoreMapCount' => true]);
+            if($corporation = $character->getCorporation()){
+                $maps = $corporation->getMaps($mapId, ['addInactive' => true, 'ignoreMapCount' => true]);
+            }
         }
 
         return $maps;
@@ -535,6 +584,7 @@ class Admin extends Controller{
      * @param string $type
      * @return \Log
      */
+    #[\Override]
     static function getLogger($type = 'ADMIN') : \Log {
         return parent::getLogger('ADMIN');
     }
@@ -644,7 +694,7 @@ class Admin extends Controller{
                     $return->ok              = true;
                     $return->id              = (int)$charData->character['id'];
                     $return->name            = $charData->character['name'];
-                    $return->corporation_name = $charData->corporation ? $charData->corporation->name : 'Unknown Corp';
+                    $return->corporation_name = $this->getCorporationByCharacterId($uid)?->name ?? 'Unknown Corp';
                     $return->portrait_url    = 'https://images.evetech.net/characters/' . $uid . '/portrait?size=64';
                 }
             }catch(\Throwable $e){
@@ -662,8 +712,8 @@ class Admin extends Controller{
      * @param \Base $f3
      * @param CharacterModel $character
      */
-    protected function initMembers(\Base $f3, CharacterModel $character){
-        $data = (object) [];
+    protected function initMembers(\Base $f3, CharacterModel $character): void {
+        $data = (object) ['corpMembers' => []];
         if($characterCorporation = $character->getCorporation()){
             $corporations = $this->getAccessibleCorporations($character);
 
@@ -675,7 +725,7 @@ class Admin extends Controller{
 
             // sort corporation from current user first
             if( !empty($data->corpMembers[$characterCorporation->name]) ){
-                $data->corpMembers = array($characterCorporation->name => $data->corpMembers[$characterCorporation->name]) + $data->corpMembers;
+                $data->corpMembers = [$characterCorporation->name => $data->corpMembers[$characterCorporation->name]] + $data->corpMembers;
             }
         }
 
@@ -687,23 +737,35 @@ class Admin extends Controller{
      * @param \Base $f3
      * @param CharacterModel $character
      */
-    protected function initMaps(\Base $f3, CharacterModel $character){
-        $data = (object) [];
-        if($characterCorporation = $character->getCorporation()){
-            $corporations = $this->getAccessibleCorporations($character);
+    protected function initMaps(\Base $f3, CharacterModel $character): void {
+        $data = (object) ['corpMaps' => [], 'allianceMaps' => []];
 
-            foreach($corporations as $corporation){
-                if($maps = $corporation->getMaps(null, ['addInactive' => true, 'ignoreMapCount' => true])){
-                    $data->corpMaps[$corporation->name] = $maps;
+        $corporations = $this->getAccessibleCorporations($character);
+        foreach($corporations as $corporation){
+            if($maps = $corporation->getMaps(null, ['addInactive' => true, 'ignoreMapCount' => true])){
+                $data->corpMaps[$corporation->name] = $maps;
+            }
+        }
+
+        // alliance maps visible to SUPER admins only
+        if($character->roleId->name === 'SUPER'){
+            $allianceMaps = (new AllianceMapModel())->find();
+            if($allianceMaps){
+                foreach($allianceMaps as $allianceMap){
+                    $alliance = $allianceMap->allianceId;
+                    $map = $allianceMap->mapId;
+                    if($alliance && $alliance->_id && $map && $map->_id){
+                        $data->allianceMaps[$alliance->name][] = $map;
+                    }
                 }
             }
         }
 
         $f3->set('tplMaps', $data);
 
-        if( !isset($data->corpMaps) ){
+        if(empty($data->corpMaps) && empty($data->allianceMaps)){
             $f3->set('tplNotification', $this->getNotificationObject('No maps found',
-                'Only corporation maps could get loaded' ,
+                'No corporation or alliance maps found',
                 'info'
             ));
         }
@@ -935,9 +997,9 @@ class Admin extends Controller{
             $name = isset($charData->character['name']) ? (string)$charData->character['name'] : '';
             $corporationId = null;
             $corporationName = '';
-            if ($charData->corporation !== null) {
-                $corporationId = (int)$charData->corporation->_id;
-                $corporationName = (string)$charData->corporation->name;
+            if ($corporation = $this->getCorporationByCharacterId($characterId)) {
+                $corporationId = (int)$corporation->_id;
+                $corporationName = (string)$corporation->name;
             }
             $db->exec(
                 'UPDATE standalone_detect_characters SET name = :name, corporation_id = :cid, corporation_name = :cname, updated_at = NOW() WHERE character_id = :charid',

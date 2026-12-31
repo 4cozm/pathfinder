@@ -1,3 +1,7 @@
+@use "../../bootstrap/mixins";
+@use "../../colors";
+@use "../main"; // @extend .pf-dialog-icon-button
+
 // language (EN/KO) switch for signature names (module head + "signature reader" dialog)
 .pf-sig-language-switch {
   display: inline-flex;
@@ -9,7 +13,7 @@
   cursor: pointer;
 
   span {
-    color: $gray-light;
+    color: colors.$gray-light;
   }
 
   // visually hidden, still focusable
@@ -26,7 +30,7 @@
       height: 12px;
       margin: 0 5px;
       border-radius: 6px;
-      background-color: $gray-light;
+      background-color: colors.$gray-light;
 
       &:after {
         content: '';
@@ -36,13 +40,13 @@
         width: 8px;
         height: 8px;
         border-radius: 50%;
-        background-color: $gray-darker;
-        @include transition(transform 0.15s ease-out);
+        background-color: colors.$gray-darker;
+        @include mixins.transition(transform 0.15s ease-out);
       }
     }
 
     &:focus ~ i {
-      box-shadow: 0 0 0 1px $orange;
+      box-shadow: 0 0 0 1px colors.$orange;
     }
 
     &:checked ~ i:after {
@@ -51,7 +55,7 @@
 
     // active language
     &:not(:checked) ~ span:first-of-type, &:checked ~ span:last-of-type {
-      color: $orange;
+      color: colors.$orange;
     }
   }
 
@@ -84,7 +88,7 @@
   // delete signature button
   .pf-sig-table-clear-button {
     will-change: color;
-    color: $red-dark;
+    color: colors.$red-dark;
   }
 
   .pf-sig-table {
@@ -104,7 +108,7 @@
 
     .pf-editable-description {
       width: 100%;
-      background-color: $gray-darker;
+      background-color: colors.$gray-darker;
       max-height: 300px;
       font-size: 11px;
       line-height: 14px;

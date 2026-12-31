@@ -1,3 +1,5 @@
+@use "../bootstrap/mixins";
+@use "../colors";
 // Host status indicator (map header) ==================================================================================
 // -> a single dot in the header; click opens a detail panel
 // "host" (not "server"): "server" already means EVE Tranquility in this app (sticky server panel)
@@ -10,7 +12,7 @@
     // 점 자체는 작게. 헤더의 다른 아이콘들과 시각 무게를 맞춘다
     font-size: 9px;
     vertical-align: middle;
-    @include transition(color 0.25s ease-out, filter 0.15s ease-out);
+    @include mixins.transition(color 0.25s ease-out, filter 0.15s ease-out);
   }
 
   &:hover .pf-head-host-status-dot {
@@ -20,7 +22,7 @@
 
   .pf-head-host-status-label {
     margin-left: 4px;
-    color: $gray-light;
+    color: colors.$gray-light;
     font-size: 11px;
   }
 }
@@ -35,14 +37,14 @@
   width: 300px;
   padding: 10px 12px;
 
-  background: $gray-darkest;
-  border: 1px solid $gray;
+  background: colors.$gray-darkest;
+  border: 1px solid colors.$gray;
   border-radius: 4px;
-  @include box-shadow(0 6px 18px rgba(0, 0, 0, 0.6));
+  @include mixins.box-shadow(0 6px 18px rgba(0, 0, 0, 0.6));
 
   font-size: 11px;
   line-height: 1.5;
-  color: $gray-lighter;
+  color: colors.$gray-lighter;
 
   &.pf-head-host-panel--open {
     display: block;
@@ -55,7 +57,7 @@
 
     padding-bottom: 7px;
     margin-bottom: 7px;
-    border-bottom: 1px solid $gray-dark;
+    border-bottom: 1px solid colors.$gray-dark;
 
     font-size: 12px;
     font-weight: bold;
@@ -94,7 +96,7 @@
     width: 14px;
     margin-top: 1px;
 
-    color: $gray-light;
+    color: colors.$gray-light;
     font-size: 11px;
     text-align: center;
   }
@@ -108,7 +110,7 @@
 
   .pf-head-host-label {
     display: block;
-    color: $gray-light;
+    color: colors.$gray-light;
     font-size: 10px;
     text-transform: uppercase;
     letter-spacing: 0.4px;
@@ -116,18 +118,18 @@
 
   .pf-head-host-value {
     display: block;
-    color: $white;
+    color: colors.$white;
     // 숫자가 갱신될 때 자릿수 때문에 흔들리지 않게
     font-variant-numeric: tabular-nums;
     // 예상 못 한 긴 문자열이 패널 폭을 밀어내지 못하게
     overflow-wrap: break-word;
   }
 
-  // 보조 텍스트. $gray-light(#63676a)는 이 패널 배경(#1d1d1d) 위에서 명암비가
+  // 보조 텍스트. colors.$gray-light(#63676a)는 이 패널 배경(#1d1d1d) 위에서 명암비가
   // 약 2.9:1 로 WCAG AA(4.5:1)에 한참 못 미쳐 10px 에서는 사실상 안 보인다.
-  // ($gray-lighter 는 약 8.5:1) 값(흰색)과의 위계는 크기·굵기로 유지한다.
+  // (colors.$gray-lighter 는 약 8.5:1) 값(흰색)과의 위계는 크기·굵기로 유지한다.
   .pf-head-host-dim {
-    color: $gray-lighter;
+    color: colors.$gray-lighter;
     font-size: 10px;
     margin-left: 4px;
     font-variant-numeric: tabular-nums;
@@ -135,7 +137,7 @@
 
   // 헤드라인 옆 사용률은 주변 주석이 아니라 읽히라고 두는 값이다.
   .pf-head-host-score {
-    color: $teal-lightest;
+    color: colors.$teal-lightest;
     font-size: 11px;
     font-weight: normal;
     white-space: nowrap;
@@ -150,10 +152,10 @@
     height: 11px;
     line-height: 11px;
 
-    border: 1px solid $gray;
+    border: 1px solid colors.$gray;
     border-radius: 50%;
 
-    color: $gray-light;
+    color: colors.$gray-light;
     font-size: 8px;
     text-align: center;
     cursor: help;
@@ -165,11 +167,11 @@
     margin: -2px 0 8px;
     padding: 5px 7px;
 
-    background-color: rgba($orange, 0.12);
-    border-left: 2px solid $orange;
+    background-color: rgba(colors.$orange, 0.12);
+    border-left: 2px solid colors.$orange;
     border-radius: 2px;
 
-    color: $orange-light;
+    color: colors.$orange-light;
     font-size: 10px;
     line-height: 1.4;
   }
@@ -182,26 +184,26 @@
     height: 4px;
     margin: 3px 0 2px;
 
-    background: $gray-dark;
+    background: colors.$gray-dark;
     border-radius: 2px;
     overflow: hidden;
 
     > i {
       display: block;
       height: 100%;
-      background: $teal-lightest;
-      @include transition(width 0.4s ease);
+      background: colors.$teal-lightest;
+      @include mixins.transition(width 0.4s ease);
     }
 
     // 구동중 — 실제로 요청을 처리하는 중
     > i.pf-head-host-bar--active {
-      background: $teal-lightest;
+      background: colors.$teal-lightest;
     }
 
     // 예비 — 켜져 있지만 일하지 않는 상태. 같은 색 계열의 옅은 톤이라
     // "같은 자원인데 아직 안 쓰는 중"이 색만으로 읽힌다.
     > i.pf-head-host-bar--idle {
-      background: rgba($teal-lightest, 0.28);
+      background: rgba(colors.$teal-lightest, 0.28);
     }
 
   }
@@ -226,7 +228,7 @@
 
     padding-top: 7px;
     margin-top: 9px;
-    border-top: 1px solid $gray-dark;
+    border-top: 1px solid colors.$gray-dark;
 
     // 측정 시각 문자열이 길어져도 복사 버튼을 밀어내지 않게
     > span {
@@ -237,20 +239,20 @@
 
   .pf-head-host-copy {
     flex: 0 0 auto;
-    color: $gray-light;
+    color: colors.$gray-light;
     font-size: 10px;
     white-space: nowrap;
-    @include transition(color 0.15s ease-out);
+    @include mixins.transition(color 0.15s ease-out);
 
     &:hover {
-      color: $teal-lightest;
+      color: colors.$teal-lightest;
       text-decoration: none;
     }
   }
 
   .pf-head-host-empty {
     padding: 6px 0;
-    color: $gray-light;
+    color: colors.$gray-light;
     text-align: center;
   }
 }

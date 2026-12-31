@@ -63,7 +63,7 @@ error_log('[standalone-daemon][env] URL=' . ($f3->get('ENVIRONMENT.URL') ?? ''))
 error_log('[standalone-daemon][env] DB_PF_DNS=' . ($f3->get('ENVIRONMENT.DB_PF_DNS') ?? ''));
 error_log('[standalone-daemon][env] DB_PF_NAME=' . ($f3->get('ENVIRONMENT.DB_PF_NAME') ?? ''));
 error_log('[standalone-daemon][env] RAW_ENV_SERVER=' . ($f3->get('ENVIRONMENT.SERVER') ?? ''));
-error_log('[standalone-daemon][env] RAW_CONF_SERVER=' . ($f3->get('CONF.SERVER') ?? $f3->get('SERVER') ?? ''));
+error_log('[standalone-daemon][env] RAW_CONF_SERVER=' . json_encode($f3->get('CONF.SERVER')));
 
 // ---- DB pool sanity check (debug) ----
 try {

@@ -885,7 +885,12 @@ define([
                                 _: function(data, type, row){
                                     let value = data.typeId;
                                     if(type === 'display'){
-                                        value = '<img src="' + Util.eveImageUrl('types', value) + '" title="' + data.typeName + '" data-toggle="tooltip" />';
+                                        // build with jQuery -> attribute values get escaped
+                                        value = $('<img>', {
+                                            src: Util.eveImageUrl('types', value),
+                                            title: data.typeName,
+                                            'data-toggle': 'tooltip'
+                                        }).prop('outerHTML');
                                     }
                                     return value;
                                 }
@@ -905,7 +910,11 @@ define([
                                 _: (cellData, type, rowData, meta) => {
                                     let value = cellData.name;
                                     if(type === 'display'){
-                                        value = '<img src="' + Util.eveImageUrl('characters', cellData.id) + '" title="' + value + '" data-toggle="tooltip" />';
+                                        value = $('<img>', {
+                                            src: Util.eveImageUrl('characters', cellData.id),
+                                            title: value,
+                                            'data-toggle': 'tooltip'
+                                        }).prop('outerHTML');
                                     }
                                     return value;
                                 }
@@ -1051,6 +1060,9 @@ define([
                         });
 
                         for(let i = 0; i < animationRows.length; i++){
+                            if(!$(animationRows[i]).data('animationStatus')){
+                                continue;
+                            }
                             $(animationRows[i]).pulseBackgroundColor($(animationRows[i]).data('animationStatus'));
                             $(animationRows[i]).removeData('animationStatus');
                         }

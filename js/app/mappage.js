@@ -375,8 +375,6 @@ define([
                 let fd = new FormData();
                 fd.set('mapData', JSON.stringify(mapData));
                 navigator.sendBeacon(Init.path.updateUnloadData, fd);
-
-                console.info('Map update request send by: %O', navigator.sendBeacon);
             }
         };
 
@@ -528,7 +526,7 @@ define([
                     return;
                 }
                 timeoutRetryCount.mapUpdate = 0;
-                handleAjaxErrorResponse(jqXHR, status, error);
+                handleAjaxErrorResponse(jqXHR, status, error, mapModule);
             });
         }else{
             // skip this mapUpdate trigger and init next one
@@ -639,7 +637,7 @@ define([
                 return;
             }
             timeoutRetryCount.userUpdate = 0;
-            handleAjaxErrorResponse(jqXHR, status, error);
+            handleAjaxErrorResponse(jqXHR, status, error, mapModule);
         });
     };
 
@@ -675,8 +673,21 @@ define([
      * @param jqXHR
      * @param status
      * @param error
+     * @param mapModule - when provided, transient errors restart pings instead of shutting down
      */
-    let handleAjaxErrorResponse = (jqXHR, status, error) => {
+    let handleAjaxErrorResponse = (jqXHR, status, error, mapModule) => {
+        // 504 Gateway Timeout or network abort (status 0) are transient — restart pings
+        if(mapModule && (jqXHR.status === 504 || jqXHR.status === 0)){
+            clearUpdateTimeouts();
+            console.warn(' ↪ Transient %s — restarting update pings in 10s', jqXHR.status || 'network error');
+            Util.showNotify({title: 'Connection timeout', text: 'Server did not respond — retrying…', type: 'warning'}, false);
+            $(document).setProgramStatus('offline');
+            // restart both pings after a short back-off
+            updateTimeouts.mapUpdate = setTimeout(() => initMapUpdatePing(mapModule, false), 10000);
+            updateTimeouts.userUpdate = setTimeout(() => initMapUserUpdatePing(mapModule), 10000);
+            return;
+        }
+
         // clear both main update request trigger timer
         clearUpdateTimeouts();
 

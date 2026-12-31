@@ -1,3 +1,10 @@
+@use "sass:color";
+@use "../bootstrap/mixins";
+@use "../colors";
+@use "../variables";
+@use "animation";
+@use "map_module";
+
 $mapOverlayTop:         8px;
 $mapOverlayRight:       25px;
 $mapOverlayBottom:      25px;
@@ -15,7 +22,7 @@ $mapBubbleWidth:        30px;
   animation-name: bounce;
 }
 
-@include keyframes(bounce){
+@include animation.keyframes(bounce){
   0%, 20%, 50%, 80%, 100% {transform: translateY(0);}
   40% {transform: translateY(-8px);}
   60% {transform: translateY(-4px);}
@@ -26,7 +33,7 @@ $mapBubbleWidth:        30px;
   position: absolute;
   display: none; // triggered by js
   z-index: 10000;
-  background: rgba($black, 0.25);
+  background: rgba(colors.$black, 0.25);
   border-radius: 5px;
 
   &.pf-map-overlay-timer{
@@ -50,16 +57,16 @@ $mapBubbleWidth:        30px;
       text-align: center;
       font-size: 16px;
       cursor: pointer;
-      @include transition(color .18s ease-in-out);
+      @include mixins.transition(color .18s ease-in-out);
       will-change: color;
 
       &:hover{
-        color: $orange-dark;
+        color: colors.$orange-dark;
       }
 
       &.disabled{
         cursor: not-allowed;
-        color: $gray-darker;
+        color: colors.$gray-darker;
       }
     }
 
@@ -69,12 +76,12 @@ $mapBubbleWidth:        30px;
       text-align: center;
       font-size: 11px;
       line-height: 13px;
-      @include transition(color .18s ease-in-out);
+      @include mixins.transition(color .18s ease-in-out);
       will-change: color;
     }
 
     .active{
-      color: $orange-dark;
+      color: colors.$orange-dark;
     }
   }
 
@@ -93,10 +100,10 @@ $mapBubbleWidth:        30px;
       width: 0; // is animated
       height: 26px;
       opacity: 0; // is animated
-      color: $gray-light;
+      color: colors.$gray-light;
       transform: scale(0);
       transform-origin: 50% 50% 0px;
-      @include transition(color .18s ease-in-out );
+      @include mixins.transition(color .18s ease-in-out );
       cursor: help;
       will-change: all;
 
@@ -111,7 +118,7 @@ $mapBubbleWidth:        30px;
       }
 
       &.active, &:hover{
-        color: $orange-dark;
+        color: colors.$orange-dark;
       }
     }
   }
@@ -131,7 +138,7 @@ $mapBubbleWidth:        30px;
 
       .pf-map-overlay-headline{
         font-size: 12px;
-        font-family: $font-family-bold;
+        font-family: variables.$font-family-bold;
         white-space: nowrap;
 
         .badge{
@@ -183,13 +190,13 @@ $mapBubbleWidth:        30px;
       width: 32px;
       cursor: pointer;
       text-align: center;
-      border-left: 1px solid $gray-darker;
+      border-left: 1px solid colors.$gray-darker;
 
       .pf-map-overlay-local-trigger{
         margin-bottom: 10px;
 
         &:hover, &.right{
-          color: $orange-dark; // overlay open
+          color: colors.$orange-dark; // overlay open
         }
       }
 
@@ -206,7 +213,7 @@ $mapBubbleWidth:        30px;
 
     .badge{
       font-family: Arial, sans-serif;         // fix for element width on custom font family
-      background-color: $gray-darker;
+      background-color: colors.$gray-darker;
     }
   }
 
@@ -250,10 +257,10 @@ $mapBubbleWidth:        30px;
 }
 
 .pf-map{
-  width: $mapWidth !important;
-  height: $mapHeight !important;
+  width: map_module.$mapWidth !important;
+  height: map_module.$mapHeight !important;
   position: relative;
-  font-family: $font-family-bold;
+  font-family: variables.$font-family-bold;
   will-change: transform;
 
   &.pf-map-move{
@@ -274,12 +281,12 @@ $mapBubbleWidth:        30px;
   // gets applied to source/target (system) if <svg> or endpoint is hovered
   .jtk-source-hover, .jtk-target-hover{
     @include bounce-up-down;
-    @include box-shadow(0 6px 12px rgba(0,0,0,.3));
+    @include mixins.box-shadow(0 6px 12px rgba(0,0,0,.3));
   }
 
   // gets applied to *all* systems that are target for a drop of current element
   .jtk-drag-active{
-    @include transition(box-shadow 0.12s ease-out, transform 0.08s ease-out !important);
+    @include mixins.transition(box-shadow 0.12s ease-out, transform 0.08s ease-out !important);
 
   }
 
@@ -289,7 +296,7 @@ $mapBubbleWidth:        30px;
 
     &.jtk-drag-active{
       // @see .pf-system:hover style. We want the same hover style for systems that are active drop-target
-      @include box-shadow(0 6px 12px rgba(0,0,0, 0.3));
+      @include mixins.box-shadow(0 6px 12px rgba(0,0,0, 0.3));
       transform: translate3d(0, -1px, 0) scale(1.1) !important;
     }
 
@@ -301,8 +308,8 @@ $mapBubbleWidth:        30px;
     min-width: 60px;
     height: auto;
     overflow: hidden; // hide bg on round corners -_-
-    background-color: $gray-dark;
-    font-family: $font-family-bold;
+    background-color: colors.$gray-dark;
+    font-family: variables.$font-family-bold;
     z-index: 100;
     will-change: top, left, opacity, transform;
 
@@ -310,18 +317,26 @@ $mapBubbleWidth:        30px;
     border: {
       width: 2px;
       style: solid;
-      color: $gray-light;
+      color: colors.$gray-light;
     }
     border-radius: 5px;
 
     // change border color with transition
-    @include transition( border-color 0.2s ease-out, box-shadow 0.12s ease-out, opacity 0.12s ease-out);
+    @include mixins.transition( border-color 0.2s ease-out, box-shadow 0.12s ease-out, opacity 0.12s ease-out);
     transform: translate3d(0, 0, 0);
 
     &:not(.jtk-drag-hover):hover{
       // makes the systems "flying" :)
-      @include box-shadow(0 6px 12px rgba(0,0,0, 0.3));
+      @include mixins.box-shadow(0 6px 12px rgba(0,0,0, 0.3));
       transform: translate3d(0, -1px, 0) !important;
+    }
+
+    &.pf-system-unknown{
+      border-style: dashed;
+
+      .pf-system-head-name{
+        color: colors.$gray-light;
+      }
     }
 
     .pf-system-head{
@@ -336,7 +351,7 @@ $mapBubbleWidth:        30px;
         border: none;
         display: inline-block;
         min-width: 50px;
-        color: $gray-lighter;
+        color: colors.$gray-lighter;
         margin-right: 2px;
         letter-spacing: 0.03em;
         -webkit-font-smoothing: antialiased;
@@ -348,7 +363,7 @@ $mapBubbleWidth:        30px;
         text-align: right;
         min-width: 8px;
         margin-right: 1px;
-        color: $green;
+        color: colors.$green;
         cursor: help;
 
         &:empty{
@@ -369,7 +384,7 @@ $mapBubbleWidth:        30px;
 
       .pf-system-head-expand{
         margin-left: 2px;
-        color: $gray-light;
+        color: colors.$gray-light;
         width: 10px;
         display: none;  // triggered by JS
         transform: translateY(0); // fixed "blurry" text in scaled parent
@@ -386,7 +401,7 @@ $mapBubbleWidth:        30px;
       display: flex;
       justify-content: space-between;
       flex-wrap: nowrap;
-      color: lighten($gray-light, 10%);
+      color: color.adjust(colors.$gray-light, $lightness: 10%);
       font-size: 10px;
       line-height: 14px; // 15 is "default", lower it a bit and set fix "height" for 1-2px bottom space
       height: 15px;
@@ -457,7 +472,7 @@ $mapBubbleWidth:        30px;
         height: 0;
         border-left: 3px solid transparent;
         border-right: 3px solid transparent;
-        border-bottom: 4px solid $gray-lighter;
+        border-bottom: 4px solid colors.$gray-lighter;
         transform: translateX(-50%);
       }
     }
@@ -487,20 +502,20 @@ $mapBubbleWidth:        30px;
         top: {
           width: 1px;
           style: dashed;
-          color: $gray-light;
+          color: colors.$gray-light;
         }
       }
 
       .pf-system-body-item{
         position: relative;
-        color: lighten($gray-light, 10%);
+        color: color.adjust(colors.$gray-light, $lightness: 10%);
         font-size: 10px;
         line-height: 16px;
         height: 16px;
 
         .pf-system-body-right{
           float: right;
-          color: $orange-light;
+          color: colors.$orange-light;
           width: 50px;
           overflow: hidden;
           white-space: nowrap;
@@ -538,8 +553,8 @@ $mapBubbleWidth:        30px;
       }
 
       .tooltip-inner{
-        color: $gray-dark;
-        background-color: $gray-lighter;
+        color: colors.$gray-dark;
+        background-color: colors.$gray-lighter;
         padding: 3px 3px;
       }
 
@@ -601,16 +616,16 @@ $mapBubbleWidth:        30px;
 
   // active system
   .pf-system-active:not(.pf-map-endpoint-source):not(.pf-map-endpoint-target){
-    @include box-shadow($yellow-lighter 0px 0px 8px 0px);
+    @include mixins.box-shadow(colors.$yellow-lighter 0px 0px 8px 0px);
   }
 
 
   // selected system
   .pf-system-selected:not(.pf-map-endpoint-source):not(.pf-map-endpoint-target){
-    @include box-shadow($red-darker 0px 0px 8px 0px);
-    background-color: $red-darker;
+    @include mixins.box-shadow(colors.$red-darker 0px 0px 8px 0px);
+    background-color: colors.$red-darker;
     .pf-system-head, .pf-system-body{
-      background-color: $red-darker;
+      background-color: colors.$red-darker;
     }
   }
 
@@ -626,7 +641,7 @@ $mapBubbleWidth:        30px;
     }
 
     .fa-lock{
-      color: $gray-light !important;
+      color: colors.$gray-light !important;
       display: inline-block !important;
     }
   }
@@ -634,7 +649,7 @@ $mapBubbleWidth:        30px;
   // debug system class
   .pf-system-debug{
     position: absolute;
-    color: $white;
+    color: colors.$white;
     font-size: 10px;
     line-height: 22px;
     text-align: center;
@@ -649,21 +664,26 @@ $mapBubbleWidth:        30px;
       line-height: 10px;
       top: 1px;
       left: 2px;
-      color: $black;
+      color: colors.$black;
     }
   }
 
   // Endpoints ========================================================================================================
+  // proxy endpoints (collapsed group connections) — no source/target class, sit above connectors (z-index 8 > connector 6)
+  .jtk-endpoint:not(.pf-map-endpoint-source):not(.pf-map-endpoint-target) {
+    z-index: 8;
+  }
+
   .jtk-endpoint{
-    z-index: 90;
+    z-index: 8;
 
     svg {
       circle{
-        @include transition(stroke 0.18s ease-out, fill 0.18s ease-out);
+        @include mixins.transition(stroke 0.18s ease-out, fill 0.18s ease-out);
       }
 
       *{
-        stroke: $gray-light;
+        stroke: colors.$gray-light;
         cursor: pointer;
       }
     }
@@ -671,7 +691,7 @@ $mapBubbleWidth:        30px;
     // hover (with cursor) on endpoints (before drag)
     &:hover{
       circle{
-        stroke: $orange !important;
+        stroke: colors.$orange !important;
       }
     }
 
@@ -721,55 +741,55 @@ $mapBubbleWidth:        30px;
 
   .jtk-endpoint-drop-allowed{
     circle {
-      stroke: $green !important;
-      fill: $green !important;
+      stroke: colors.$green !important;
+      fill: colors.$green !important;
     }
   }
 
   .jtk-endpoint-drop-forbidden{
     circle {
-      stroke: $red-dark !important;
-      fill: $red-dark !important;
+      stroke: colors.$red-dark !important;
+      fill: colors.$red-dark !important;
     }
   }
 
   // Connections ======================================================================================================
   .jtk-connector{
-    z-index: 40;        // min z-index for connections
+    z-index: 6;         // above group (5), below proxy endpoints (8)
     cursor: pointer;
     overflow: unset;    // fixes a strange 1px flicker issue when connection is hovered and "jumps" up+down
-    @include transition(stroke 0.18s ease-out, opacity 0.18s ease-out);
+    @include mixins.transition(stroke 0.18s ease-out, opacity 0.18s ease-out);
     will-change: all;
 
     path {
       shape-rendering: geometricPrecision;        // maybe better render quality ?!
-      @include transition(stroke 0.18s ease-out);
+      @include mixins.transition(stroke 0.18s ease-out);
     }
 
     &.jtk-hover{
-      z-index: 80;      // max z-index for connections
+      z-index: 9;       // hovered/dragging connector floats above endpoints (8)
       filter: drop-shadow(-3px 3px 4px rgba(0,0,0, 0.3));
 
       path:first-child{
-        stroke: $gray-lightest;
+        stroke: colors.$gray-lightest;
       }
     }
 
     &.jtk-dragging{
-      z-index: 80;      // max z-index for connections
+      z-index: 9;       // hovered/dragging connector floats above endpoints (8)
       opacity: 0.4;
     }
   }
 
   .pf-map-connection-abyssal {
-    z-index: 40;
+    z-index: 6;
 
     path:first-child{
       stroke: rgba(255,255,255,0);  // invisible border color
     }
 
     path:nth-child(2){
-      stroke: darken($pink-darker, 8%);
+      stroke: color.adjust(colors.$pink-darker, $lightness: -8%);
       stroke-dasharray: 2px, 8px, 2px, 8px;
     }
 
@@ -779,20 +799,20 @@ $mapBubbleWidth:        30px;
       }
 
       path:nth-child(2){
-        stroke: $gray-lightest;
+        stroke: colors.$gray-lightest;
       }
     }
   }
 
   .pf-map-connection-jumpbridge {
-    z-index: 50;
+    z-index: 6;
 
     path:first-child{
       stroke: rgba(255,255,255,0);  // invisible border color
     }
 
     path:nth-child(2){
-      stroke: $teal-lighter;
+      stroke: colors.$teal-lighter;
       stroke-dasharray: 15px, 10px, 5px, 10px, 5px, 10px;
     }
 
@@ -802,57 +822,61 @@ $mapBubbleWidth:        30px;
       }
 
       path:nth-child(2){
-        stroke: $gray-lightest;
+        stroke: colors.$gray-lightest;
       }
     }
   }
 
   .pf-map-connection-stargate {
-    z-index: 60;
+    z-index: 6;
 
     path:first-child{
-      stroke: $gray-light;
+      stroke: colors.$gray-light;
     }
 
     path:nth-child(2){
-      stroke: $indigo-darkest;
+      stroke: colors.$indigo-darkest;
     }
   }
 
   .pf-map-connection-wh-fresh,
   .pf-map-connection-wh-reduced,
   .pf-map-connection-wh-critical,
-  .pf-map-connection-wh-eol,
-  .pf-map-connection-wh-super-eol{
-    z-index: 70;
+  .pf-map-connection-wh-eol1,
+  .pf-map-connection-wh-eol2,
+  .pf-map-connection-wh-eol3{
+    z-index: 6;
   }
 
-  .pf-map-connection-wh-eol {
-
+  .pf-map-connection-wh-eol1 {
     path:first-child{
-      stroke: $pink-dark;
+      stroke: colors.$pink-light;
     }
   }
 
-  // "super EOL" (collapse within ~1h) -> declared after wh-eol so it overrides the stroke
-  .pf-map-connection-wh-super-eol {
-
+  .pf-map-connection-wh-eol2 {
     path:first-child{
-      stroke: $red-scarlet;
+      stroke: colors.$red-scarlet; // "super EOL"
+    }
+  }
+
+  .pf-map-connection-wh-eol3 {
+    path:first-child{
+      stroke: colors.$pink-darker;
     }
   }
 
   .pf-map-connection-wh-reduced {
 
     path:nth-child(2){
-      stroke: $orange;
+      stroke: colors.$orange;
     }
   }
 
   .pf-map-connection-wh-critical {
 
     path:nth-child(2){
-      stroke: $red-dark;
+      stroke: colors.$red-dark;
     }
   }
 
@@ -889,7 +913,7 @@ $mapBubbleWidth:        30px;
   }
 
   .pf-map-connection-active{
-    filter: drop-shadow( 0px 0px 3px $yellow-lighter) !important; // overwrite "hover" shadow
+    filter: drop-shadow( 0px 0px 3px colors.$yellow-lighter) !important; // overwrite "hover" shadow
   }
 
   .pf-map-connection-process{
@@ -905,7 +929,7 @@ $mapBubbleWidth:        30px;
     opacity: 1;
     pointer-events: none; // click through overlays
     will-change: opacity;
-    @include transition(opacity 0.18s ease-out);
+    @include mixins.transition(opacity 0.18s ease-out);
 
     &.jtk-hover:not(.debug){
       opacity: 0 !important;
@@ -915,8 +939,8 @@ $mapBubbleWidth:        30px;
   %map-overlay{
     font-size: 11px;
     z-index: 1020;
-    background-color: $gray;
-    color: $gray-lighter;
+    background-color: colors.$gray;
+    color: colors.$gray-lighter;
   }
 
   .pf-map-component-overlay{
@@ -924,7 +948,7 @@ $mapBubbleWidth:        30px;
     line-height: 14px;
     padding: 1px 4px;
     border-radius: 6px;
-    @include box-shadow(0 3px 6px rgba(0,0,0,.3));
+    @include mixins.box-shadow(0 3px 6px rgba(0,0,0,.3));
 
     &.small{
       -webkit-font-smoothing: antialiased;
@@ -947,7 +971,7 @@ $mapBubbleWidth:        30px;
     }
 
     &.debug{
-      background-color: $purple-dark;
+      background-color: colors.$purple-dark;
       opacity: 0.8;
     }
   }
@@ -965,36 +989,36 @@ $mapBubbleWidth:        30px;
   }
 
   .frig{
-    background-color: $orange-light;
-    color: $gray-darkest;
+    background-color: colors.$orange-light;
+    color: colors.$gray-darkest;
   }
 
   .mass{
-    background-color: $red-dark;
-    color: $gray-lightest;
+    background-color: colors.$red-dark;
+    color: colors.$gray-lightest;
   }
 
   .eol{
-    background-color: $gray;
-    color: $pink-dark;
+    background-color: colors.$gray;
+    color: colors.$pink-dark;
 
     &.super-eol{
-      color: $red-scarlet;
+      color: colors.$red-scarlet;
     }
   }
 
   // Arrow overlays ===================================================================================================
   .pf-map-connection-arrow-overlay-success{
     .pf-map-connection-arrow-overlay{
-      stroke: $gray-dark;
-      fill: $green;
+      stroke: colors.$gray-dark;
+      fill: colors.$green;
     }
   }
 
   .pf-map-connection-arrow-overlay-danger{
     .pf-map-connection-arrow-overlay{
-      stroke: $gray-dark;
-      fill: $red;
+      stroke: colors.$gray-dark;
+      fill: colors.$red;
 
       animation-name: pfPulseDanger;
       animation-duration: 4s;
@@ -1005,13 +1029,13 @@ $mapBubbleWidth:        30px;
 
 // DratSelect =========================================================================================================
 .pf-map-drag-to-select {
-  background: $teal-dark !important;
+  background: colors.$teal-dark !important;
   display: block;
   position: absolute;
   visibility: hidden; // triggered by js
   opacity: 0; // triggered by js
   z-index: 9000;
-  border: 1px dashed $gray-lighter;
+  border: 1px dashed colors.$gray-lighter;
 
   // positioning set by js
   left:   var(--selectBox-left, 0px) ;
@@ -1022,7 +1046,7 @@ $mapBubbleWidth:        30px;
   pointer-events: none; // required for "mouseover" event which should be ignored
   will-change: left, top, width, height, opacity;
   border-radius: 5px;
-  @include transition(opacity 0.15s linear);
+  @include mixins.transition(opacity 0.15s linear);
 
   &.active {
     visibility: visible;
@@ -1040,7 +1064,7 @@ $mapBubbleWidth:        30px;
 // context menu =======================================================================================================
 .dropdown-menu{
   min-width: 150px; // overwrite default
-  font-family: $font-family-bold;
+  font-family: variables.$font-family-bold;
   z-index: 1050; // over tooltips
   will-change: opacity, top, left, transform;
 
@@ -1068,7 +1092,7 @@ $mapBubbleWidth:        30px;
 
   // top menu
   &[role] > li{
-    @include pf-navigation-indicator(left);
+    @include animation.pf-navigation-indicator(left);
   }
 
   & > li {
@@ -1095,8 +1119,184 @@ $mapBubbleWidth:        30px;
 
 // tooltip for a system with active user (they are not positioned within the system element)
 .pf-system-tooltip-inner{
-  color: $gray-lighter;
+  color: colors.$gray-lighter;
   padding: 2px 4px;
   min-width: 25px; // make sure tooltip is not flickering on low numbers -> fix width
-  @include transition( color 0.2s ease-out );
+  @include mixins.transition( color 0.2s ease-out );
+}
+
+// map group container ============================================================================
+
+.pf-map-group {
+  position: absolute;
+  border: 1px dashed colors.$gray-light;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.15);
+  // no z-index here — avoids creating a stacking context that would trap child systems below connectors/endpoints
+  box-sizing: border-box;
+  min-width: 120px;
+  min-height: 60px;
+
+  &.jtk-group-collapsed {
+    height: auto !important;
+    min-height: 0;
+    border-style: solid;
+
+    .pf-map-group-body {
+      display: none;
+    }
+
+    .pf-map-group-header {
+      border-radius: 3px;
+    }
+  }
+
+  // highlight when a system is being dragged over it
+  &.jtk-drag-hover {
+    border-color: colors.$blue;
+    background: rgba(0, 80, 160, 0.15);
+  }
+
+}
+
+.pf-map-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 5px;
+  background: rgba(0, 0, 0, 0.3);
+  border-radius: 3px 3px 0 0;
+  cursor: default;
+  user-select: none;
+  // z-index above child system nodes so header drag handle is always reachable
+  z-index: 95;
+  position: relative;
+}
+
+.pf-map-group-handle {
+  color: colors.$gray;
+  font-size: 10px;
+  cursor: grab;
+  padding: 2px 4px 2px 0;
+  flex-shrink: 0;
+
+  &:active {
+    cursor: grabbing;
+  }
+
+  &:hover {
+    color: colors.$gray-light;
+  }
+}
+
+.pf-map-group-label {
+  color: colors.$gray-lighter;
+  font-size: 11px;
+  font-family: variables.$font-family-bold;
+  letter-spacing: 0.04em;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.pf-map-group-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin-left: 4px;
+
+  i {
+    color: colors.$gray-light;
+    font-size: 10px;
+    cursor: pointer;
+    padding: 2px;
+
+    &:hover {
+      color: colors.$gray-lighter;
+    }
+  }
+
+  .pf-map-group-delete {
+    color: colors.$red-dark;
+
+    &:hover {
+      color: color.adjust(colors.$red-dark, $lightness: 10%);
+    }
+  }
+}
+
+.pf-map-group-cog-wrapper {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.pf-map-group-cog-menu {
+  display: none;
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 200;
+  background: colors.$gray-darker;
+  border: 1px solid colors.$gray-dark;
+  border-radius: 3px;
+  min-width: 100px;
+  padding: 2px 0;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+
+  .pf-map-group-cog-item {
+    display: block;
+    padding: 4px 10px;
+    color: colors.$gray-lighter;
+    font-size: 11px;
+    white-space: nowrap;
+    cursor: pointer;
+    text-decoration: none;
+
+    &:hover {
+      background: colors.$gray-dark;
+      color: colors.$white;
+    }
+  }
+}
+
+.pf-map-group-body {
+  position: relative;
+  width: 100%;
+  height: calc(100% - 22px); // subtract header height
+}
+
+.pf-map-group-resize {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+  z-index: 10; // above group header so it's always clickable
+
+  &::after {
+    content: '';
+    position: absolute;
+    bottom: 3px;
+    right: 3px;
+    width: 7px;
+    height: 7px;
+    border-right: 2px solid colors.$gray;
+    border-bottom: 2px solid colors.$gray;
+    border-radius: 0 0 2px 0;
+    opacity: 0.5;
+    transition: opacity 0.15s;
+  }
+
+  &:hover::after {
+    opacity: 1;
+  }
+
+  .jtk-group-collapsed & {
+    display: none;
+  }
 }

@@ -18,18 +18,18 @@ class Connection extends AbstractRestController {
      * @param $params
      * @throws \Exception
      */
-    public function get(\Base $f3, $params){
+    public function get(\Base $f3,  array $params) : void {
         $requestData = $this->getRequestData($f3);
-        $connectionIds = array_map('intval', explode(',', (string)$params['id']));
-        $addData = (array)$requestData['addData'];
-        $filterData = (array)$requestData['filterData'];
+        $connectionIds = array_map(intval(...), explode(',', (string)$params['id']));
+        $addData = (array)($requestData['addData'] ?? []);
+        $filterData = (array)($requestData['filterData'] ?? []);
         $connectionData = [];
 
         if($mapId = (int)$requestData['mapId']){
             $activeCharacter = $this->getCharacter();
 
             /**
-             * @var $map Pathfinder\MapModel
+             * @var Pathfinder\MapModel $map
              */
             $map = Pathfinder\AbstractPathfinderModel::getNew('MapModel');
             $map->getById($mapId);
@@ -64,7 +64,7 @@ class Connection extends AbstractRestController {
      * @param \Base $f3
      * @throws \Exception
      */
-    public function put(\Base $f3){
+    public function put(\Base $f3) : void {
         $requestData = $this->getRequestData($f3);
         $connectionData = [];
 
@@ -72,55 +72,66 @@ class Connection extends AbstractRestController {
             $activeCharacter = $this->getCharacter();
 
             /**
-             * @var $map Pathfinder\MapModel
+             * @var Pathfinder\MapModel $map
              */
             $map = Pathfinder\AbstractPathfinderModel::getNew('MapModel');
             $map->getById($mapId);
             if($map->hasAccess($activeCharacter)){
-                if($map->hasRight($activeCharacter, 'map_update')){
-                    $source = $map->getSystemById((int)$requestData['source']);
-                    $target = $map->getSystemById((int)$requestData['target']);
-
-                    if(
-                        !is_null($source) &&
-                        !is_null($target)
-                    ){
-                        /**
-                         * @var $connection Pathfinder\ConnectionModel
-                         */
-                        $connection = Pathfinder\AbstractPathfinderModel::getNew('ConnectionModel');
-                        $connection->getById((int)$requestData['id']);
-
-                        $connection->mapId = $map;
-                        $connection->source = $source;
-                        $connection->target = $target;
-
-                        // if scope + type data send -> use them ...
-                        if($requestData['scope'] && !empty($requestData['type'])){
-                            $connection->copyfrom($requestData, ['scope', 'type']);
-                        }
-
-                        // ... set/change default scope + type
-                        if(!$requestData['disableAutoScope']){
-                            $connection->setAutoScopeAndType();
-                        }
-
-                        // reset "super EOL" countdown timer (re-stamp eolUpdated) if requested
-                        if(!empty($requestData['eolReset'])){
-                            $connection->resetSuperEol();
-                        }
-
-                        if($connection->save($activeCharacter)){
-                            $connectionData = $connection->getData();
-
-                            // broadcast map changes
-                            $this->broadcastMap($connection->mapId);
-                        }
-                    }
-                }else{
+                if(!$map->hasRight($activeCharacter, 'map_update')){
                     $f3->set('HALT', true);
                     $f3->error(401, sprintf('Character %s does not have sufficient rights for map update', $activeCharacter->name));
                     return;
+                }
+
+                $source = $map->getSystemById((int)$requestData['source']);
+                $target = $map->getSystemById((int)$requestData['target']);
+
+                if(
+                    !is_null($source) &&
+                    !is_null($target)
+                ){
+                    // existing connection must belong to this map
+                    if($connectionId = (int)($requestData['id'] ?? 0)){
+                        $connection = $map->getConnectionById($connectionId);
+                    }else{
+                        /**
+                         * @var Pathfinder\ConnectionModel $connection
+                         */
+                        $connection = Pathfinder\AbstractPathfinderModel::getNew('ConnectionModel');
+                    }
+                }
+
+                if(isset($connection)){
+                    $connection->mapId = $map;
+                    $connection->source = $source;
+                    $connection->target = $target;
+
+                    // if scope + type data send -> use them ...
+                    if(($requestData['scope'] ?? null) && !empty($requestData['type'] ?? [])){
+                        $connection->copyfrom($requestData, ['scope', 'type']);
+                    }
+
+                    // ... set/change default scope + type
+                    if(!($requestData['disableAutoScope'] ?? false)){
+                        $connection->setAutoScopeAndType();
+                    }
+
+                    // reset "super EOL" countdown timer (re-stamp eolUpdated) if requested
+                    if(!empty($requestData['eolReset'])){
+                        $connection->resetSuperEol();
+                    }
+
+                    // save() returns true for an unchanged record too -> check before saving
+                    $isChanged = $connection->dry() || $connection->changed();
+
+                    if($connection->save($activeCharacter)){
+                        $connectionData = $connection->getData();
+
+                        // broadcast map changes (only if something changed)
+                        if($isChanged){
+                            $this->broadcastMap($connection->mapId);
+                        }
+                    }
                 }
             }
         }
@@ -133,38 +144,38 @@ class Connection extends AbstractRestController {
      * @param $params
      * @throws \Exception
      */
-    public function delete(\Base $f3, $params){
+    public function delete(\Base $f3,  array $params) : void {
         $requestData = $this->getRequestData($f3);
-        $connectionIds = array_map('intval', explode(',', (string)$params['id']));
+        $connectionIds = array_map(intval(...), explode(',', (string)$params['id']));
         $deletedConnectionIds = [];
 
         if($mapId = (int)$requestData['mapId']){
             $activeCharacter = $this->getCharacter();
 
             /**
-             * @var $map Pathfinder\MapModel
+             * @var Pathfinder\MapModel $map
              */
             $map = Pathfinder\AbstractPathfinderModel::getNew('MapModel');
             $map->getById($mapId);
             if($map->hasAccess($activeCharacter)){
-                if($map->hasRight($activeCharacter, 'map_update')){
-                    foreach($connectionIds as $connectionId){
-                        if($connection = $map->getConnectionById($connectionId)){
-                            if($connection->delete($activeCharacter)){
-                                $deletedConnectionIds[] = $connectionId;
-                            }
-                            $connection->reset();
-                        }
-                    }
-
-                    // broadcast map changes
-                    if(count($deletedConnectionIds)){
-                        $this->broadcastMap($map);
-                    }
-                }else{
+                if(!$map->hasRight($activeCharacter, 'map_update')){
                     $f3->set('HALT', true);
                     $f3->error(401, sprintf('Character %s does not have sufficient rights for map update', $activeCharacter->name));
                     return;
+                }
+
+                foreach($connectionIds as $connectionId){
+                    if($connection = $map->getConnectionById($connectionId)){
+                        if($connection->delete($activeCharacter)){
+                            $deletedConnectionIds[] = $connectionId;
+                        }
+                        $connection->reset();
+                    }
+                }
+
+                // broadcast map changes
+                if(count($deletedConnectionIds)){
+                    $this->broadcastMap($map);
                 }
             }
         }

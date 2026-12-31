@@ -7,6 +7,7 @@ namespace Exodus4D\Pathfinder\Controller\Api\Rest;
 use Exodus4D\Pathfinder\Lib\Config;
 use Exodus4D\Pathfinder\Lib\Api\EsiRouteStatusAdapter;
 use Exodus4D\Pathfinder\Controller\Ccp\Universe;
+use Exodus4D\Pathfinder\Enum\ConnectionType;
 use Exodus4D\Pathfinder\Model\Pathfinder;
 
 class Route extends AbstractRestController {
@@ -16,6 +17,21 @@ class Route extends AbstractRestController {
      * cache key for current Thera connections from eve-scout.com
      */
     const CACHE_KEY_THERA_JUMP_DATA = 'CACHED_THERA_JUMP_DATA';
+
+    /**
+     * cache key for current Turnur connections from eve-scout.com
+     */
+    const CACHE_KEY_TURNUR_JUMP_DATA = 'CACHED_TURNUR_JUMP_DATA';
+
+    /**
+     * EVE system ID for Thera
+     */
+    const THERA_SYSTEM_ID = 31000005;
+
+    /**
+     * EVE system ID for Turnur
+     */
+    const TURNUR_SYSTEM_ID = 30002086;
 
     /**
      * route search depth
@@ -48,25 +64,25 @@ class Route extends AbstractRestController {
 
     /**
      * array system information grouped by systemId
-     * @var array
+     * @var array<string, mixed>
      */
     private $nameArray = [];
 
     /**
      * array neighbour systems grouped by systemName
-     * @var array
+     * @var array<string, mixed>
      */
     private $jumpArray = [];
 
     /**
      * array with systemName => systemId matching
-     * @var array
+     * @var array<string, mixed>
      */
     private $idArray = [];
 
     /**
      * template for routeData payload
-     * @var array
+     * @var array<string, mixed>
      */
     private $defaultRouteData = [
         'routePossible' => false,
@@ -81,7 +97,7 @@ class Route extends AbstractRestController {
     /**
      * reset all jump data
      */
-    protected function resetJumpData(){
+    protected function resetJumpData(): void {
         $this->nameArray = [];
         $this->jumpArray = [];
         $this->idArray = [];
@@ -93,14 +109,14 @@ class Route extends AbstractRestController {
      * -> jump data includes JUST "static" connections (Stargates)
      * -> this data is equal for EACH route search (does not depend on map data)
      */
-    private function setStaticJumpData(){
+    private function setStaticJumpData(): void{
         if($universeDB = $this->getDB('UNIVERSE')){
             $query = "SELECT * FROM system_neighbour";
             $rows = $universeDB->exec($query, null, $this->staticJumpDataCacheTime);
 
             if(count($rows) > 0){
-                array_walk($rows, function(&$row){
-                    $row['jumpNodes'] = array_map('intval', explode(':', $row['jumpNodes']));
+                array_walk($rows, function(&$row): void{
+                    $row['jumpNodes'] = array_map(intval(...), explode(':', (string) $row['jumpNodes']));
                 });
                 $this->updateJumpData($rows);
             }
@@ -108,16 +124,28 @@ class Route extends AbstractRestController {
     }
 
     /**
+     * filter an array of connection-type values against the model allowlist
+     * @param array<string, mixed> $values
+     * @return string[] safe values, in original order, deduplicated, ready to inline into SQL
+     */
+    private function filterConnectionTypes(array $values) : array {
+        return array_values(array_intersect(
+            array_unique(array_map(strval(...), $values)),
+            Pathfinder\ConnectionModel::getConnectionTypeAllowlist()
+        ));
+    }
+
+    /**
      * set/add dynamic system jump data for specific "mapId"´s
      * -> this data is dynamic and could change on any map change
      * -> (e.g. new system added, connection added/updated, ...)
-     * @param array $mapIds
-     * @param array $filterData
+     * @param  $mapIds
+     * @param  $filterData
      * @throws \Exception
      */
-    private function setDynamicJumpData($mapIds = [], $filterData = []){
+    private function setDynamicJumpData( array $mapIds = [],  array $filterData = []): void{
         // make sure, mapIds are integers (protect against SQL injections)
-        $mapIds = array_unique( array_map('intval', $mapIds), SORT_NUMERIC);
+        $mapIds = array_unique( array_map(intval(...), $mapIds), SORT_NUMERIC);
 
         if( !empty($mapIds) ){
             // map filter ---------------------------------------------------------------------------------------------
@@ -128,55 +156,65 @@ class Route extends AbstractRestController {
             $includeScopes = [];
             $includeTypes = [];
             $excludeTypes = [];
-            $includeEOL = true;
 
             $excludeEndpointTypes = [];
 
-            if( $filterData['stargates'] === true){
+            if( ($filterData['stargates'] ?? false) === true){
                 // include "stargates" for search
-                $includeScopes[] = 'stargate';
-                $includeTypes[] = 'stargate';
+                $includeScopes[] = ConnectionType::Stargate->value;
+                $includeTypes[] = ConnectionType::Stargate->value;
 
             }
 
-            if( $filterData['jumpbridges'] === true ){
+            if( ($filterData['jumpbridges'] ?? false) === true ){
                 // add jumpbridge connections for search
-                $includeScopes[] = 'jumpbridge';
-                $includeTypes[] = 'jumpbridge';
+                $includeScopes[] = ConnectionType::Jumpbridge->value;
+                $includeTypes[] = ConnectionType::Jumpbridge->value;
             }
 
-            if( $filterData['wormholes'] === true ){
+            if( ($filterData['wormholes'] ?? false) === true ){
                 // add wormhole connections for search
-                $includeScopes[] = 'wh';
-                $includeTypes[] = 'wh_fresh';
+                $includeScopes[] = ConnectionType::Wh->value;
+                $includeTypes[] = ConnectionType::WhFresh->value;
 
 
-                if( $filterData['wormholesReduced'] === true ){
-                    $includeTypes[] = 'wh_reduced';
+                if( ($filterData['wormholesReduced'] ?? false) === true ){
+                    $includeTypes[] = ConnectionType::WhReduced->value;
                 }
 
-                if( $filterData['wormholesCritical'] === true ){
-                    $includeTypes[] = 'wh_critical';
+                if( ($filterData['wormholesCritical'] ?? false) === true ){
+                    $includeTypes[] = ConnectionType::WhCritical->value;
                 }
 
-                if( $filterData['wormholesEOL'] === false ){
-                    $includeEOL = false;
+                foreach([
+                    'wormholesEOL1' => ConnectionType::WhEol1->value,
+                    'wormholesEOL2' => ConnectionType::WhEol2->value,
+                    'wormholesEOL3' => ConnectionType::WhEol3->value,
+                ] as $key => $type){
+                    if(($filterData[$key] ?? true) === false){
+                        $excludeTypes[] = $type;
+                    }
                 }
 
                 if(!empty($filterData['excludeTypes'])){
-                    // values are used in raw SQL -> allow known types only (protect against SQL injections)
                     $excludeTypes = array_values(array_intersect(
-                        array_map('strval', (array)$filterData['excludeTypes']),
-                        Pathfinder\ConnectionModel::getConnectionTypeWhitelist()
+                        array_map(strval(...), (array)$filterData['excludeTypes']),
+                        Pathfinder\ConnectionModel::getConnectionTypeAllowlist()
                     ));
                 }
             }
 
-            if( $filterData['endpointsBubble'] !== true ){
+            if( ($filterData['endpointsBubble'] ?? false) !== true ){
                 $excludeEndpointTypes[] = 'bubble';
             }
 
             // search connections -------------------------------------------------------------------------------------
+
+            // run every type/scope list through the allowlist helper before inlining into SQL
+            $includeScopes        = $this->filterConnectionTypes($includeScopes);
+            $includeTypes         = $this->filterConnectionTypes($includeTypes);
+            $excludeTypes         = $this->filterConnectionTypes($excludeTypes);
+            $excludeEndpointTypes = array_values(array_intersect($excludeEndpointTypes, Pathfinder\ConnectionModel::ENDPOINT_TYPES));
 
             if( !empty($includeScopes) ){
                 $whereQuery .= " `connection`.`scope` IN ('" . implode("', '", $includeScopes) . "') AND ";
@@ -187,10 +225,6 @@ class Route extends AbstractRestController {
 
                 if( !empty($includeTypes) ){
                     $whereQuery .= " `connection`.`type` REGEXP '" . implode("|", $includeTypes) . "' AND ";
-                }
-
-                if(!$includeEOL){
-                    $whereQuery .= " `connection`.`eolUpdated` IS NULL AND ";
                 }
 
                 if( !empty($excludeEndpointTypes) ){
@@ -218,7 +252,11 @@ class Route extends AbstractRestController {
                               `connection`.`mapId` " . $whereMapIdsQuery . "
                               ";
 
-                $rows = $this->getDB()->exec($query,  null, $this->dynamicJumpDataCacheTime);
+                if($db = $this->getDB()){
+                    $rows = $db->exec($query,  null, $this->dynamicJumpDataCacheTime);
+                }else{
+                    $rows = [];
+                }
 
                 if(count($rows) > 0){
                     $jumpData = [];
@@ -230,7 +268,7 @@ class Route extends AbstractRestController {
                      * @param string $systemSourceKey
                      * @param string $systemTargetKey
                      */
-                    $enrichJumpData = function(array &$row, string $systemSourceKey, string $systemTargetKey) use (&$jumpData, &$universe) {
+                    $enrichJumpData = function(array &$row, string $systemSourceKey, string $systemTargetKey) use (&$jumpData, &$universe): void {
                         if(
                             !array_key_exists($row[$systemSourceKey], $jumpData) &&
                             !is_null($staticData = $universe->getSystemData($row[$systemSourceKey]))
@@ -241,6 +279,7 @@ class Route extends AbstractRestController {
                                 'constellationId'   => $staticData->constellation->id,
                                 'regionId'          => $staticData->constellation->region->id,
                                 'trueSec'           => $staticData->trueSec,
+                                'jumpNodes'         => [],
                             ];
                         }
 
@@ -250,6 +289,10 @@ class Route extends AbstractRestController {
                     };
 
                     for($i = 0; $i < count($rows); $i++){
+                        // skip connections involving unknown systems (null systemId)
+                        if(is_null($rows[$i]['systemSourceId']) || is_null($rows[$i]['systemTargetId'])){
+                            continue;
+                        }
                         $enrichJumpData($rows[$i],  'systemSourceId', 'systemTargetId');
                         $enrichJumpData($rows[$i],  'systemTargetId', 'systemSourceId');
                     }
@@ -261,69 +304,90 @@ class Route extends AbstractRestController {
     }
 
     /**
-     * set current Thera connections jump data for this instance
-     * -> Connected wormholes pulled from eve-scout.com
+     * build jump data from EVE Scout connections, filtered to a specific hub system
+     * @param int $hubSystemId only include connections where source OR target matches this system ID
+     * @param string $cacheKey
+     * @return array<string, mixed>
      */
-    private function setTheraJumpData(){
-        if(!$this->getF3()->exists(self::CACHE_KEY_THERA_JUMP_DATA, $jumpData)){
+    private function buildEveScoutJumpData(int $hubSystemId, string $cacheKey) : array {
+        if(!$this->getF3()->exists($cacheKey, $jumpData)){
             $jumpData = [];
             $connectionsData = $this->getF3()->eveScoutClient()->send('getTheraConnections');
 
             if(!empty($connectionsData) && !isset($connectionsData['error'])){
-                /**
-                 * map Thera jump data to Pathfinder format
-                 * @param array $row
-                 * @param string $systemSourceKey
-                 * @param string $systemTargetKey
-                 */
-                $enrichJumpData = function(array &$row, string $systemSourceKey, string $systemTargetKey) use (&$jumpData) {
-                    // check if response data is valid
+                $enrichJumpData = function(array &$row, string $systemSourceKey, string $systemTargetKey) use (&$jumpData): void {
                     if(
-                        is_object($systemSource = $row[$systemSourceKey]) && !empty((array)$systemSource) &&
-                        is_object($systemTarget = $row[$systemTargetKey]) && !empty((array)$systemTarget)
+                        is_array($systemSource = $row[$systemSourceKey] ?? null) && isset($systemSource['id']) &&
+                        is_array($systemTarget = $row[$systemTargetKey] ?? null) && isset($systemTarget['id'])
                     ){
-                        if(!array_key_exists($systemSource->id, $jumpData)){
-                            $jumpData[$systemSource->id] = [
-                                'systemId'          => (int)$systemSource->id,
-                                'systemName'        => $systemSource->name,
-                                'constellationId'   => (int)$systemSource->constellationID,
-                                'regionId'          => (int)$systemSource->regionId,
-                                'trueSec'           => $systemSource->security,
+                        $srcId = $systemSource['id'];
+                        $targetId = $systemTarget['id'];
+                        if(!array_key_exists($srcId, $jumpData)){
+                            $jumpData[$srcId] = [
+                                'systemId'   => $srcId,
+                                'systemName' => $systemSource['name'] ?? '',
+                                'jumpNodes'  => [],
                             ];
                         }
-
-                        if( !in_array((int)$systemTarget->id, (array)$jumpData[$systemSource->id]['jumpNodes']) ){
-                            $jumpData[$systemSource->id]['jumpNodes'][] = (int)$systemTarget->id;
+                        if(!in_array($targetId, $jumpData[$srcId]['jumpNodes'])){
+                            $jumpData[$srcId]['jumpNodes'][] = $targetId;
                         }
                     }
                 };
 
-                foreach((array)$connectionsData['connections'] as $connectionData){
+                foreach((array)($connectionsData['connections'] ?? []) as $connectionData){
+                    if(!is_array($connectionData)){
+                        continue;
+                    }
+                    // only include connections involving the specified hub system
+                    $sourceId = (int)(is_array($connectionData['source'] ?? null) ? $connectionData['source']['id'] ?? 0 : 0);
+                    $targetId = (int)(is_array($connectionData['target'] ?? null) ? $connectionData['target']['id'] ?? 0 : 0);
+                    if($sourceId !== $hubSystemId && $targetId !== $hubSystemId){
+                        continue;
+                    }
                     $enrichJumpData($connectionData, 'source', 'target');
                     $enrichJumpData($connectionData, 'target', 'source');
                 }
 
                 if(!empty($jumpData)){
-                    $this->getF3()->set(self::CACHE_KEY_THERA_JUMP_DATA, $jumpData, $this->theraJumpDataCacheTime);
+                    $this->getF3()->set($cacheKey, $jumpData, $this->theraJumpDataCacheTime);
                 }
             }
         }
 
+        return $jumpData;
+    }
+
+    /**
+     * set current Thera connections jump data for this instance
+     * -> Connected wormholes pulled from eve-scout.com, filtered to Thera (31000005)
+     */
+    private function setTheraJumpData() : void {
+        $jumpData = $this->buildEveScoutJumpData(self::THERA_SYSTEM_ID, self::CACHE_KEY_THERA_JUMP_DATA);
+        $this->updateJumpData($jumpData);
+    }
+
+    /**
+     * set current Turnur connections jump data for this instance
+     * -> Connected wormholes pulled from eve-scout.com, filtered to Turnur (30002086)
+     */
+    private function setTurnurJumpData() : void {
+        $jumpData = $this->buildEveScoutJumpData(self::TURNUR_SYSTEM_ID, self::CACHE_KEY_TURNUR_JUMP_DATA);
         $this->updateJumpData($jumpData);
     }
 
     /**
      * update jump data for this instance
      * -> data is either coming from CCPs [SDE] OR from map specific data
-     * @param array $rows
+     * @param  $rows
      */
-    private function updateJumpData(&$rows = []){
+    private function updateJumpData( array &$rows = []): void{
         foreach($rows as &$row){
-            $regionId       = (int)$row['regionId'];
-            $constId        = (int)$row['constellationId'];
+            $regionId       = (int)($row['regionId'] ?? 0);
+            $constId        = (int)($row['constellationId'] ?? 0);
             $systemName     = (string)($row['systemName']);
             $systemId       = (int)$row['systemId'];
-            $secStatus      = (float)$row['trueSec'];
+            $secStatus      = (float)($row['trueSec'] ?? 0.0);
 
             // fill "nameArray" data ----------------------------------------------------------------------------------
             if( !isset($this->nameArray[$systemId]) ){
@@ -339,7 +403,7 @@ class Route extends AbstractRestController {
             }
 
             // fill "jumpArray" data ----------------------------------------------------------------------------------
-            if( !is_array($this->jumpArray[$systemId]) ){
+            if( !is_array($this->jumpArray[$systemId] ?? null) ){
                 $this->jumpArray[$systemId] = [];
             }
             $this->jumpArray[$systemId] = array_merge((array)$row['jumpNodes'], $this->jumpArray[$systemId]);
@@ -353,11 +417,11 @@ class Route extends AbstractRestController {
 
     /**
      * filter systems (remove some systems) e.g. WH,LS,0.0 for "secure search"
-     * @param array $filterData
-     * @param array $keepSystems
+     * @param  $filterData
+     * @param  $keepSystems
      */
-    private function filterJumpData($filterData = [], $keepSystems = []){
-        if($filterData['flag'] == 'secure'){
+    private function filterJumpData( array $filterData = [],  array $keepSystems = []): void{
+        if(($filterData['flag'] ?? '') == 'secure'){
             // remove all systems (TrueSec < 0.5) from search arrays
             $this->jumpArray = array_filter($this->jumpArray, function($systemId) use ($keepSystems) {
                 $systemNameData = $this->nameArray[$systemId];
@@ -366,7 +430,7 @@ class Route extends AbstractRestController {
                 if(
                     $systemSec < 0.45 &&
                     !in_array($systemId, $keepSystems) &&
-                    !preg_match('/^j\d+$/i', $this->idArray[$systemId]) // WHs are supposed to be "secure"
+                    !preg_match('/^j\d+$/i', (string) $this->idArray[$systemId]) // WHs are supposed to be "secure"
                 ){
                     // remove system from nameArray and idArray
                     unset($this->nameArray[$systemId]);
@@ -381,39 +445,34 @@ class Route extends AbstractRestController {
 
     /**
      * get system data by systemId and dataName
-     * @param $systemId
-     * @param $option
+     * @param int $systemId
+     * @param string $option
      * @return null
      */
-    private function getSystemInfoBySystemId($systemId, $option){
-        $info = null;
-        switch($option){
-            case 'systemName':
-                $info = $this->nameArray[$systemId][0];
-                break;
-            case 'regionId':
-                $info = $this->nameArray[$systemId][1];
-                break;
-            case 'constellationId':
-                $info = $this->nameArray[$systemId][2];
-                break;
-            case 'trueSec':
-                $info = $this->nameArray[$systemId][3];
-                break;
+    private function getSystemInfoBySystemId(int $systemId, string $option){
+        $row = $this->nameArray[$systemId] ?? null;
+        if(!is_array($row)){
+            return null;
         }
-
-        return $info;
+        return match ($option) {
+            'systemName' => $row[0],
+            'regionId' => $row[1],
+            'constellationId' => $row[2],
+            'trueSec' => $row[3],
+            default => null,
+        };
     }
 
     /**
      * recursive search function within a undirected graph
-     * @param $G
-     * @param $A
-     * @param $B
+     * @param  $G
+     * @param string $A
+     * @param string $B
      * @param int $M
-     * @return array
+     * @return array<string, mixed>
+     * @param array<string, mixed> $G
      */
-    private function graph_find_path(&$G, $A, $B, $M = 50000){
+    private function graph_find_path(array &$G, string $A, string $B, int $M = 50000): array{
         $maxDepth = $M;
 
         // $P will hold the result path at the end.
@@ -442,7 +501,7 @@ class Route extends AbstractRestController {
 
             if(array_key_exists($X, $G)){
                 foreach($G[$X] as $Y){
-                    $Y = trim($Y);
+                    $Y = trim((string) $Y);
                     // See if we got a solution
                     if($Y == $B){
                         // We did? Construct a result path then
@@ -479,7 +538,7 @@ class Route extends AbstractRestController {
     /**
      * get formatted jump node data
      * @param int $systemId
-     * @return array
+     * @return array<string, mixed>
      */
     protected function getJumpNodeData(int $systemId) : array {
         return [
@@ -494,12 +553,12 @@ class Route extends AbstractRestController {
      * @param int $systemFromId
      * @param int $systemToId
      * @param int $searchDepth
-     * @param array $mapIds
-     * @param array $filterData
-     * @return array
+     * @param  $mapIds
+     * @param  $filterData
+     * @return array<string, mixed>
      * @throws \Exception
      */
-    public function searchRoute(int $systemFromId, int $systemToId, $searchDepth = 0, array $mapIds = [], array $filterData = []) : array {
+    public function searchRoute(int $systemFromId, int $systemToId, int $searchDepth = 0,  array $mapIds = [],  array $filterData = []) : array {
         // search root by ESI API
         $routeData = $this->searchRouteESI($systemFromId, $systemToId, $searchDepth, $mapIds, $filterData);
 
@@ -507,7 +566,7 @@ class Route extends AbstractRestController {
         // we thread that error "no route found" as a valid response! -> no fallback to custom search
         // 신규 ESI(compat date 체계)는 같은 상황에서 "Not Found"를 반환 — 둘 다 유효한
         // '루트 없음'으로 처리한다 (아니면 웜홀발 검색마다 무거운 custom 폴백을 탄다)
-        if(!empty($routeData['error']) && !in_array(strtolower($routeData['error']), ['no route found', 'not found'], true)){
+        if(!empty($routeData['error']) && !in_array(strtolower((string) $routeData['error']), ['no route found', 'not found'], true)){
             // ESI route search has errors -> fallback to custom search implementation
             $routeData = $this->searchRouteCustom($systemFromId, $systemToId, $searchDepth, $mapIds, $filterData);
         }
@@ -520,16 +579,16 @@ class Route extends AbstractRestController {
      * @param int $systemFromId
      * @param int $systemToId
      * @param int $searchDepth
-     * @param array $mapIds
-     * @param array $filterData
-     * @return array
+     * @param  $mapIds
+     * @param  $filterData
+     * @return array<string, mixed>
      * @throws \Exception
      */
-    private function searchRouteCustom(int $systemFromId, int $systemToId, $searchDepth = 0, array $mapIds = [], array $filterData = []) : array {
+    private function searchRouteCustom(int $systemFromId, int $systemToId, int $searchDepth = 0,  array $mapIds = [],  array $filterData = []) : array {
         // reset all previous set jump data
         $this->resetJumpData();
 
-        $searchDepth = $searchDepth ? $searchDepth : Config::getPathfinderData('route.search_depth');
+        $searchDepth = $searchDepth ?: Config::getPathfinderData('route.search_depth');
 
         $routeData = $this->defaultRouteData;
         $routeData['maxDepth'] = $searchDepth;
@@ -544,8 +603,13 @@ class Route extends AbstractRestController {
             $this->setDynamicJumpData($mapIds, $filterData);
 
             // add current Thera connections data
-            if($filterData['wormholesThera']){
+            if($filterData['wormholesThera'] ?? false){
                 $this->setTheraJumpData();
+            }
+
+            // add current Turnur connections data
+            if($filterData['wormholesTurnur'] ?? false){
+                $this->setTurnurJumpData();
             }
 
             // filter jump data (e.g. remove some systems (0.0, LS)
@@ -604,16 +668,16 @@ class Route extends AbstractRestController {
      * @param int $systemFromId
      * @param int $systemToId
      * @param int $searchDepth
-     * @param array $mapIds
-     * @param array $filterData
-     * @return array
+     * @param  $mapIds
+     * @param  $filterData
+     * @return array<string, mixed>
      * @throws \Exception
      */
-    private function searchRouteESI(int $systemFromId, int $systemToId, int $searchDepth = 0, array $mapIds = [], array $filterData = []) : array {
+    private function searchRouteESI(int $systemFromId, int $systemToId, int $searchDepth = 0,  array $mapIds = [],  array $filterData = []) : array {
         // reset all previous set jump data
         $this->resetJumpData();
 
-        $searchDepth = $searchDepth ? $searchDepth : Config::getPathfinderData('route.search_depth');
+        $searchDepth = $searchDepth ?: Config::getPathfinderData('route.search_depth');
 
         $routeData = $this->defaultRouteData;
         $routeData['maxDepth'] = $searchDepth;
@@ -631,8 +695,13 @@ class Route extends AbstractRestController {
             $this->setDynamicJumpData($mapIds, $filterData);
 
             // add current Thera connections data
-            if($filterData['wormholesThera']){
+            if($filterData['wormholesThera'] ?? false){
                 $this->setTheraJumpData();
+            }
+
+            // add current Turnur connections data
+            if($filterData['wormholesTurnur'] ?? false){
+                $this->setTurnurJumpData();
             }
 
             // filter jump data (e.g. remove some systems (0.0, LS)
@@ -688,7 +757,7 @@ class Route extends AbstractRestController {
 
             // search route -------------------------------------------------------------------------------------------
             $options = [
-                'flag' => $filterData['flag'],
+                'flag' => ($filterData['flag'] ?? ''),
                 'connections' => $connections
             ];
 
@@ -735,10 +804,10 @@ class Route extends AbstractRestController {
      * @param $mapIds
      * @param $systemFrom
      * @param $systemTo
-     * @param array $filterData
+     * @param array<string, mixed> $filterData
      * @return string
      */
-    private function getRouteCacheKey($mapIds, $systemFrom, $systemTo, $filterData = []){
+    private function getRouteCacheKey( array $mapIds, int $systemFrom, int $systemTo,  $filterData = []){
 
         $keyParts = [
             implode('_', $mapIds),
@@ -747,7 +816,8 @@ class Route extends AbstractRestController {
         ];
 
         $keyParts += $filterData;
-        return 'route_' . hash('md5', implode('_', $keyParts));
+        $keyStrings = array_map(fn($v) => is_array($v) ? implode(',', $v) : (string)$v, $keyParts);
+        return 'route_' . hash('md5', implode('_', $keyStrings));
     }
 
     /**
@@ -755,7 +825,7 @@ class Route extends AbstractRestController {
      * @param \Base $f3
      * @throws \Exception
      */
-    public function post(\Base $f3){
+    public function post(\Base $f3): void{
         $requestData = $this->getRequestData($f3);
 
         $activeCharacter = $this->getCharacter();
@@ -771,7 +841,7 @@ class Route extends AbstractRestController {
             $validMaps = [];
 
             /**
-             * @var $map Pathfinder\MapModel
+             * @var Pathfinder\MapModel $map
              */
             $map = Pathfinder\AbstractPathfinderModel::getNew('MapModel');
 
@@ -782,10 +852,10 @@ class Route extends AbstractRestController {
                 // mapIds are optional. If mapIds is empty or not set
                 // route search is limited to CCPs static data
                 $mapData = (array)$routeData['mapIds'];
-                $mapData = array_flip( array_map('intval', $mapData) );
+                $mapData = array_flip( array_map(intval(...), $mapData) );
 
                 // check map access (filter requested mapIDs and format) ----------------------------------------------
-                array_walk($mapData, function(&$item, &$key, $data){
+                array_walk($mapData, function(&$item, $key, $data): void{
                     /**
                      * @var Pathfinder\MapModel $data[0]
                      */
@@ -815,23 +885,26 @@ class Route extends AbstractRestController {
 
                 // search route with filter options
                 $filterData = [
-                    'stargates'             => (bool) $routeData['stargates'],
-                    'jumpbridges'           => (bool) $routeData['jumpbridges'],
-                    'wormholes'             => (bool) $routeData['wormholes'],
-                    'wormholesReduced'      => (bool) $routeData['wormholesReduced'],
-                    'wormholesCritical'     => (bool) $routeData['wormholesCritical'],
-                    'wormholesEOL'          => (bool) $routeData['wormholesEOL'],
-                    'wormholesThera'        => (bool) $routeData['wormholesThera'],
-                    'wormholesSizeMin'      => (string) $routeData['wormholesSizeMin'],
-                    'excludeTypes'          => (array) $routeData['excludeTypes'],
-                    'endpointsBubble'       => (bool) $routeData['endpointsBubble'],
-                    'flag'                  => $routeData['flag']
+                    'stargates'             => (bool) ($routeData['stargates'] ?? false),
+                    'jumpbridges'           => (bool) ($routeData['jumpbridges'] ?? false),
+                    'wormholes'             => (bool) ($routeData['wormholes'] ?? false),
+                    'wormholesReduced'      => (bool) ($routeData['wormholesReduced'] ?? false),
+                    'wormholesCritical'     => (bool) ($routeData['wormholesCritical'] ?? false),
+                    'wormholesEOL1'         => (bool) ($routeData['wormholesEOL1'] ?? true),
+                    'wormholesEOL2'         => (bool) ($routeData['wormholesEOL2'] ?? true),
+                    'wormholesEOL3'         => (bool) ($routeData['wormholesEOL3'] ?? true),
+                    'wormholesThera'        => (bool) ($routeData['wormholesThera'] ?? false),
+                    'wormholesTurnur'       => (bool) ($routeData['wormholesTurnur'] ?? false),
+                    'wormholesSizeMin'      => (string) ($routeData['wormholesSizeMin'] ?? ''),
+                    'excludeTypes'          => (array) ($routeData['excludeTypes'] ?? []),
+                    'endpointsBubble'       => (bool) ($routeData['endpointsBubble'] ?? false),
+                    'flag'                  => ($routeData['flag'] ?? '')
                 ];
 
                 $returnRoutData = [
-                    'systemFromData'        => $routeData['systemFromData'],
-                    'systemToData'          => $routeData['systemToData'],
-                    'skipSearch'            => (bool) $routeData['skipSearch'],
+                    'systemFromData'        => ($routeData['systemFromData'] ?? []),
+                    'systemToData'          => ($routeData['systemToData'] ?? []),
+                    'skipSearch'            => (bool) ($routeData['skipSearch'] ?? false),
                     'maps'                  => $mapData,
                     'mapIds'                => $mapIds
                 ];
@@ -843,15 +916,13 @@ class Route extends AbstractRestController {
                     !$returnRoutData['skipSearch'] &&
                     count($mapIds) > 0
                 ){
-                    $systemFrom     = $routeData['systemFromData']['name'];
                     $systemFromId   = (int)$routeData['systemFromData']['systemId'];
-                    $systemTo       = $routeData['systemToData']['name'];
                     $systemToId     = (int)$routeData['systemToData']['systemId'];
 
                     $cacheKey = $this->getRouteCacheKey(
                         $mapIds,
-                        $systemFrom,
-                        $systemTo,
+                        $systemFromId,
+                        $systemToId,
                         $filterData
                     );
 

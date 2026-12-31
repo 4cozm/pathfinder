@@ -13,6 +13,7 @@ define([
     'conf/signature_type',
     'lazyload',
     'bootbox',
+    'purify',
     'velocity',
     'velocityUI',
     'customScrollbar',
@@ -33,7 +34,8 @@ define([
     SystemEffect,
     SignatureType,
     LazyLoad,
-    bootbox
+    bootbox,
+    DOMPurify
 ) => {
 
     'use strict';
@@ -696,6 +698,25 @@ define([
                                 $('body').removeData('characterSwitch');
                             }, 500);
                         });
+
+                        // character switch -> send as POST with characterId + token (server refuses GET)
+                        popoverElement.on('click', '.btn[data-method="post"]', function(e){
+                            e.preventDefault();
+                            let form = $('<form>', {
+                                method: 'post',
+                                action: this.getAttribute('href'),
+                                target: this.getAttribute('target') || '_self',
+                                rel: 'noopener'
+                            })
+                                .append($('<input>', {type: 'hidden', name: 'characterId', value: this.dataset.characterId}))
+                                .append($('<input>', {type: 'hidden', name: 'token', value: document.body.dataset.token || ''}));
+                            if(this.dataset.tabId){
+                                form.append($('<input>', {type: 'hidden', name: 'tabId', value: this.dataset.tabId}));
+                            }
+                            form.appendTo('body')[0].submit();
+                            // "new tab" keeps this page -> remove the form again
+                            setTimeout(() => form.remove(), 0);
+                        });
                     }else{
                         popoverElement = button.data('bs.popover').tip();
                         if(popoverElement.is(':visible')){
@@ -841,6 +862,11 @@ define([
      * @returns {void|*|undefined}
      */
     $.fn.pulseBackgroundColor = function(status, keepVisible = false, clear = false){
+        // nothing to animate (e.g. table redraw while a row animation is still running)
+        if(!status){
+            return this;
+        }
+
         let animationClass = config.animationPulseClassPrefix;
         switch(status){
             case 'added': animationClass += 'success'; break;
@@ -1429,13 +1455,10 @@ define([
     let initDefaultSelect2Config = () => {
         $.fn.select2.defaults.set('theme', 'pathfinder');
 
+        // Select2 default "escapeMarkup" escapes string markup.
+        // -> templates and messages that need HTML return a jQuery element instead (not escaped again)
         $.fn.select2.defaults.set('language', {
-            searching: params => '&nbsp;<i class="fas fa-sync fa-spin"></i>&nbsp;&nbsp;searching...'
-        });
-
-        $.fn.select2.defaults.set('escapeMarkup', markup => {
-            // required for HTML in options
-            return markup;
+            searching: params => $('<span>').html('&nbsp;<i class="fas fa-sync fa-spin"></i>&nbsp;&nbsp;searching...')
         });
 
         let initScrollbar = (resultsWrapper) => {
@@ -2867,6 +2890,83 @@ define([
 
     // CurrentMapData =================================================================================================
 
+    // Guard against WS/poll races that re-add a map immediately after deletion.
+    let recentlyDeletedMapIds = new Map(); // id -> expiresAt (ms)
+    const RECENTLY_DELETED_TTL_MS = 5000;
+
+    // Maps created on this client. A map update request that started before the create
+    // returns without the new map; keep it until a response lists it or the grace period ends.
+    let pendingCreatedMaps = new Map(); // id -> {mapData, expiresAt (ms)}
+    const PENDING_CREATED_TTL_MS = 10000;
+
+    /**
+     * keep a map created on this client in the cache until the server lists it
+     * @param mapData
+     */
+    let addPendingCreatedMap = mapData => {
+        pendingCreatedMaps.set(mapData.config.id, {mapData: mapData, expiresAt: Date.now() + PENDING_CREATED_TTL_MS});
+    };
+
+    /**
+     * check whether a map was created on this client and is still protected by addPendingCreatedMap()
+     * @param mapId
+     * @returns {boolean}
+     */
+    let isPendingCreatedMap = mapId => {
+        return pendingCreatedMaps.has(mapId);
+    };
+
+    // The server broadcasts a new map over the WebSocket before it answers the create request,
+    // so the creating client can add the tab before it knows the map is its own.
+    // While a create request runs, "Map added" notices wait for its response.
+    let mapCreatesRunning = 0;
+    let heldMapAddedNotices = new Map(); // id -> mapName
+
+    let showMapAddedNotify = (mapId, mapName) => {
+        showNotify({title: 'Map added', text: mapName + ' added', type: 'success'});
+    };
+
+    /**
+     * show "Map added" for a map from another client, or hold it while a create request runs
+     * @param mapId
+     * @param mapName
+     */
+    let notifyMapAdded = (mapId, mapName) => {
+        if(mapCreatesRunning > 0){
+            heldMapAddedNotices.set(mapId, mapName);
+        }else{
+            showMapAddedNotify(mapId, mapName);
+        }
+    };
+
+    /**
+     * call before a map create request is sent
+     */
+    let startMapCreate = () => {
+        mapCreatesRunning++;
+    };
+
+    /**
+     * call when a map create request is done
+     * -> drop the held notice for the created map, show the others once no create runs
+     * @param createdMapId (0 if the create failed)
+     */
+    let endMapCreate = createdMapId => {
+        mapCreatesRunning = Math.max(0, mapCreatesRunning - 1);
+        heldMapAddedNotices.delete(createdMapId);
+        if(mapCreatesRunning === 0){
+            heldMapAddedNotices.forEach((mapName, mapId) => showMapAddedNotify(mapId, mapName));
+            heldMapAddedNotices.clear();
+        }
+    };
+
+    let isRecentlyDeleted = mapId => {
+        let expiresAt = recentlyDeletedMapIds.get(mapId);
+        if(expiresAt && expiresAt > Date.now()) return true;
+        if(expiresAt) recentlyDeletedMapIds.delete(mapId);
+        return false;
+    };
+
     /**
      * set currentMapData as "global" variable
      * this function should be called continuously after data change
@@ -2874,7 +2974,20 @@ define([
      * @param mapData
      */
     let setCurrentMapData = mapData => {
-        Init.currentMapData = mapData;
+        let previousMapData = Init.currentMapData || [];
+        Init.currentMapData = mapData.filter(m => !isRecentlyDeleted(m.config.id));
+
+        // server now lists the map -> stop protecting it. Re-add maps it does not list yet
+        pendingCreatedMaps.forEach((pending, mapId) => {
+            if(Init.currentMapData.some(m => m.config.id === mapId)){
+                pendingCreatedMaps.delete(mapId);
+            }else if(pending.expiresAt <= Date.now() || isRecentlyDeleted(mapId)){
+                pendingCreatedMaps.delete(mapId);
+            }else{
+                // prefer the live cache entry: it may hold newer config/data than the creation snapshot
+                Init.currentMapData.push(previousMapData.find(m => m.config.id === mapId) || pending.mapData);
+            }
+        });
 
         return getCurrentMapData();
     };
@@ -2918,7 +3031,7 @@ define([
         if(mapDataIndex !== false){
             Init.currentMapData[mapDataIndex].config = mapData.config;
             Init.currentMapData[mapDataIndex].data = mapData.data;
-        }else{
+        }else if(!isRecentlyDeleted(mapData.config.id)){
             // new map data
             Init.currentMapData.push(mapData);
         }
@@ -2945,6 +3058,8 @@ define([
      */
     let deleteCurrentMapData = mapId => {
         Init.currentMapData = Init.currentMapData.filter(mapData => mapData.config.id !== mapId);
+        recentlyDeletedMapIds.set(mapId, Date.now() + RECENTLY_DELETED_TTL_MS);
+        pendingCreatedMaps.delete(mapId);
     };
 
     /**
@@ -3517,6 +3632,14 @@ define([
     let htmlDecode = value => $('<div>').html(value).text();
 
     /**
+     * sanitize user HTML (e.g. Summernote system description) before it is rendered
+     * -> removes scripts, event handlers, javascript: URLs, ...
+     * @param html
+     * @returns {string}
+     */
+    let sanitizeHtml = html => DOMPurify.sanitize(html, {USE_PROFILES: {html: true}});
+
+    /**
      * checks if html is valid
      * -> see https://stackoverflow.com/a/15458968/4329969
      * @param html
@@ -3668,7 +3791,8 @@ define([
         d.setTime(time + timeExpire);
         let expires = 'expires=' + d.toUTCString();
         let path = 'path=' + getDocumentPath();
-        document.cookie = name + '=' + value + '; ' + expires + '; ' + path;
+        let secure = location.protocol === 'https:' ? '; Secure' : '';
+        document.cookie = name + '=' + value + '; ' + expires + '; ' + path + '; SameSite=Lax' + secure;
     };
 
     /**
@@ -3753,6 +3877,11 @@ define([
         filterCurrentMapData: filterCurrentMapData,
         updateCurrentMapData: updateCurrentMapData,
         deleteCurrentMapData: deleteCurrentMapData,
+        addPendingCreatedMap: addPendingCreatedMap,
+        isPendingCreatedMap: isPendingCreatedMap,
+        notifyMapAdded: notifyMapAdded,
+        startMapCreate: startMapCreate,
+        endMapCreate: endMapCreate,
         setCurrentUserData: setCurrentUserData,
         getCurrentUserData: getCurrentUserData,
         getCurrentCharacter: getCurrentCharacter,
@@ -3793,6 +3922,7 @@ define([
         htmlEncode: htmlEncode,
         htmlDecode: htmlDecode,
         isValidHtml: isValidHtml,
+        sanitizeHtml: sanitizeHtml,
         isDomElement: isDomElement,
         arrayToObject: arrayToObject,
         filterObjByKeys: filterObjByKeys,

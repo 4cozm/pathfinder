@@ -81,6 +81,7 @@
                                               data-orig-login="{{ @acl->canLogin ? '1' : '0' }}"
                                               data-orig-edit="{{ @acl->canEdit ? '1' : '0' }}"
                                               data-orig-expires="{{ @acl->expires }}">
+                                            <input type="hidden" name="token" value="{{ @tplAdminToken }}">
 
                                             <div class="checkbox checkbox-success" style="margin-top:0;">
                                                 <input id="corp-login-{{ @acl->id }}" type="checkbox" name="canLogin" value="1" <check if="{{ @acl->canLogin }}">checked</check>>
@@ -117,7 +118,7 @@
                                             </div>
 
                                             <div class="text-right" style="margin-top:10px;">
-                                                <a href="/admin/settings/corp/remove/{{ @acl->id }}" class="btn btn-danger btn-xs pull-left"
+                                                <a data-method="post" data-token="{{ @tplAdminToken }}" href="/admin/settings/corp/remove/{{ @acl->id }}" class="btn btn-danger btn-xs pull-left"
                                                    onclick="return confirm('{{ @acl->name }} 을(를) 목록에서 완전히 제거할까요?');">
                                                     <i class="fas fa-fw fa-trash"></i> 제거
                                                 </a>
@@ -200,6 +201,7 @@
                                               data-orig-edit="{{ @acl->canEdit ? '1' : '0' }}"
                                               data-orig-expires="{{ @acl->expires }}"
                                               data-orig-memo="{{ @acl->memo }}">
+                                            <input type="hidden" name="token" value="{{ @tplAdminToken }}">
 
                                             <div class="form-group">
                                                 <input type="text" name="memo" class="form-control input-sm" placeholder="메모" value="{{ @acl->memo }}">
@@ -239,7 +241,7 @@
                                             </div>
 
                                             <div class="text-right" style="margin-top:10px;">
-                                                <a href="/admin/settings/character/remove/{{ @acl->id }}" class="btn btn-danger btn-xs pull-left"
+                                                <a data-method="post" data-token="{{ @tplAdminToken }}" href="/admin/settings/character/remove/{{ @acl->id }}" class="btn btn-danger btn-xs pull-left"
                                                    onclick="return confirm('{{ @acl->name }} 의 개인 설정을 삭제할까요? (이후 코퍼 설정을 따릅니다)');">
                                                     <i class="fas fa-fw fa-trash"></i> 제거
                                                 </a>
@@ -292,6 +294,7 @@
         f.method = 'POST';
         f.action = action;
         f.style.display = 'none';
+        fields.token = '{{ @tplAdminToken }}'; // CSRF 세션 토큰
         Object.keys(fields).forEach(function(k){
             var inp = document.createElement('input');
             inp.type = 'hidden';

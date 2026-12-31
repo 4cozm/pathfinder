@@ -75,6 +75,7 @@ define([
             id: config.mapContextMenuId,
             items: [
                 {icon: 'fa-plus', action: 'add_system', text: '시스템 추가'},
+                {icon: 'fa-object-group', action: 'add_group', text: '그룹 추가'},
                 {icon: 'fa-object-ungroup', action: 'select_all', text: '모두 선택'},
                 {icon: 'fa-filter', action: 'filter_scope', text: '범위 필터', subitems: [
                         {subIcon: '', subAction: 'filter_wh', subText: '웜홀'},
@@ -102,7 +103,7 @@ define([
         let moduleData = {
             id: config.connectionContextMenuId,
             items: [
-                {icon: 'fa-hourglass-end', action: 'wh_eol_change', text: 'EOL', subitems: [
+                {icon: 'fa-hourglass-end', action: 'eol_status', text: 'EOL', subitems: [
                         {subIcon: 'fa-hourglass-end', subIconClass: 'txt-color txt-color-pink', subAction: 'wh_eol', subText: '일반 EOL'},
                         {subIcon: 'fa-hourglass-end', subIconClass: 'txt-color txt-color-red', subAction: 'wh_super_eol', subText: '슈퍼 EOL (1시간 이내)'}
 
@@ -173,6 +174,7 @@ define([
                 {icon: 'fa-lock', action: 'lock_system', text: '시스템 잠금/해제'},
                 {icon: 'fa-volume-up', action: 'set_rally', text: '집결지 설정'},
                 {icon: 'fa-tags', text: '상태 설정', subitems: statusData},
+                {icon: 'fa-eye-slash', action: 'toggle_killboard_exclude', text: '킬보드에서 제외'},
                 {icon: 'fa-route', action: 'find_route', text: '경로 찾기'},
                 {icon: 'fa-object-group', action: 'select_connections', text: '연결 선택'},
                 {icon: 'fa-reply fa-rotate-180', text: '웨이포인트', subitems: [
@@ -181,6 +183,8 @@ define([
                         {subIcon: 'fa-step-backward', subAction: 'add_first_waypoint', subText: '웨이포인트 추가 [시작]'},
                         {subIcon: 'fa-step-forward', subAction: 'add_last_waypoint', subText: '웨이포인트 추가 [종료]'}
                     ]},
+                {icon: 'fa-sign-in-alt',  action: 'join_group',  text: 'add to group'},
+                {icon: 'fa-sign-out-alt', action: 'leave_group', text: 'remove from group'},
                 {divider: true, action: 'delete_system'},
                 {icon: 'fa-trash', action: 'delete_system', text: '시스템 삭제'}
             ]

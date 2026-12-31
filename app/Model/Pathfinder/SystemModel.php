@@ -52,7 +52,7 @@ class SystemModel extends AbstractMapTrackingModel {
     protected $table                        = 'system';
 
     /**
-     * @var array
+     * @var array<string, mixed>
      */
     protected $fieldConf = [
         'active' => [
@@ -65,7 +65,7 @@ class SystemModel extends AbstractMapTrackingModel {
         'mapId' => [
             'type' => Schema::DT_INT,
             'index' => true,
-            'belongs-to-one' => 'Exodus4D\Pathfinder\Model\Pathfinder\MapModel',
+            'belongs-to-one' => \Exodus4D\Pathfinder\Model\Pathfinder\MapModel::class,
             'constraint' => [
                 [
                     'table' => 'map',
@@ -76,7 +76,13 @@ class SystemModel extends AbstractMapTrackingModel {
         'systemId' => [
             'type' => Schema::DT_INT,
             'index' => true,
+            'nullable' => true,
             'validate' => true
+        ],
+        'securityClass' => [
+            'type' => Schema::DT_VARCHAR128,
+            'nullable' => true,
+            'default' => null
         ],
         'alias' => [
             'type' => Schema::DT_VARCHAR128,
@@ -87,7 +93,7 @@ class SystemModel extends AbstractMapTrackingModel {
         'typeId' => [
             'type' => Schema::DT_INT,
             'index' => true,
-            'belongs-to-one' => 'Exodus4D\Pathfinder\Model\Pathfinder\SystemTypeModel',
+            'belongs-to-one' => \Exodus4D\Pathfinder\Model\Pathfinder\SystemTypeModel::class,
             'constraint' => [
                 [
                     'table' => 'system_type',
@@ -100,7 +106,7 @@ class SystemModel extends AbstractMapTrackingModel {
             'nullable' => false,
             'default' => 1,
             'index' => true,
-            'belongs-to-one' => 'Exodus4D\Pathfinder\Model\Pathfinder\SystemStatusModel',
+            'belongs-to-one' => \Exodus4D\Pathfinder\Model\Pathfinder\SystemStatusModel::class,
             'constraint' => [
                 [
                     'table' => 'system_status',
@@ -133,8 +139,7 @@ class SystemModel extends AbstractMapTrackingModel {
         ],
         'zkbData' => [
             // JSON: {n, activeDays, medianHour, histogram:[24], confident}
-            'type' => Schema::DT_TEXT,
-            'default' => null
+            'type' => Schema::DT_TEXT
         ],
         'description' => [
             'type' => Schema::DT_TEXT,
@@ -151,23 +156,61 @@ class SystemModel extends AbstractMapTrackingModel {
             'nullable' => false,
             'default' => 0
         ],
+        'groupId' => [
+            'type'           => Schema::DT_INT,
+            'index'          => true,
+            'nullable'       => true,
+            'default'        => null,
+            'belongs-to-one' => \Exodus4D\Pathfinder\Model\Pathfinder\MapGroupModel::class,
+            'activity-log'   => true
+        ],
         'signatures' => [
-            'has-many' => ['Exodus4D\Pathfinder\Model\Pathfinder\SystemSignatureModel', 'systemId']
+            'has-many' => [\Exodus4D\Pathfinder\Model\Pathfinder\SystemSignatureModel::class, 'systemId']
         ],
         'connectionsSource' => [
-            'has-many' => ['Exodus4D\Pathfinder\Model\Pathfinder\ConnectionModel', 'source']
+            'has-many' => [\Exodus4D\Pathfinder\Model\Pathfinder\ConnectionModel::class, 'source']
         ],
         'connectionsTarget' => [
-            'has-many' => ['Exodus4D\Pathfinder\Model\Pathfinder\ConnectionModel', 'target']
+            'has-many' => [\Exodus4D\Pathfinder\Model\Pathfinder\ConnectionModel::class, 'target']
         ]
     ];
 
     /**
      * set data by associative array
-     * @param array $data
+     * @param  $data
      */
-    public function setData(array $data){
+    public function setData( array $data): void{
         $this->copyfrom($data, ['statusId', 'locked', 'rallyUpdated', 'position', 'description']);
+
+        // update group membership when provided (null detaches, int attaches)
+        // -> only attach to an existing group on the same map, else keep the current group
+        if(array_key_exists('groupId', $data)){
+            $groupId = $data['groupId'] ? (int)$data['groupId'] : null;
+            if(is_null($groupId) || $this->isGroupOnSameMap($groupId)){
+                $this->groupId = $groupId;
+            }
+        }
+    }
+
+    /**
+     * check if an active map group with $groupId exists on this system's map
+     * @param int $groupId
+     * @return bool
+     * @throws \Exception
+     */
+    protected function isGroupOnSameMap(int $groupId) : bool {
+        $mapId = (int)$this->get('mapId', true);
+        if(!$groupId || !$mapId){
+            return false;
+        }
+
+        /**
+         * @var MapGroupModel $group
+         */
+        $group = self::getNew('MapGroupModel');
+        $group->getById($groupId, 0);
+
+        return !$group->dry() && (int)$group->get('mapId', true) === $mapId;
     }
 
     /**
@@ -181,6 +224,8 @@ class SystemModel extends AbstractMapTrackingModel {
             $data->id                       = $this->_id;
             $data->mapId                    = is_object($this->mapId) ? $this->get('mapId', true) : 0;
             $data->systemId                 = $this->systemId;
+            $data->isUnknown                = ($this->systemId === null);
+            $data->securityClass            = $this->securityClass;
             $data->alias                    = $this->alias;
 
             if(is_object($this->typeId)){
@@ -193,7 +238,7 @@ class SystemModel extends AbstractMapTrackingModel {
 
             $data->locked                   = $this->locked;
             $data->drifter                  = $this->isDrifter();
-            $data->rallyUpdated             = strtotime($this->rallyUpdated);
+            $data->rallyUpdated             = $this->rallyUpdated ? strtotime($this->rallyUpdated) : false;
             $data->rallyPoke                = $this->rallyPoke;
             $data->description              = $this->description ? : '';
 
@@ -201,6 +246,8 @@ class SystemModel extends AbstractMapTrackingModel {
                 $primeTime->checkedAt        = strtotime($this->zkbCheckedAt);
                 $data->primeTime             = $primeTime;
             }
+
+            $data->groupId                  = $this->groupId ? $this->get('groupId', true) : null;
 
             $data->position                 = (object) [];
             $data->position->x              = $this->posX;
@@ -270,6 +317,18 @@ class SystemModel extends AbstractMapTrackingModel {
      * @throws \Exception
      */
     private function getStaticSystemData(){
+        if($this->systemId === null){
+            $stub = (object)[];
+            $stub->name           = '???';
+            $stub->security       = $this->securityClass ?? 'C1';
+            $stub->trueSec        = 0.0;
+            $stub->constellationId = 0;
+            $stub->constellation  = '';
+            $stub->regionId       = 0;
+            $stub->region         = '';
+            return $stub;
+        }
+
         $staticData = null;
         if(!is_object(self::$priorityCacheStore)){
             self::$priorityCacheStore = new PriorityCacheStore();
@@ -309,7 +368,10 @@ class SystemModel extends AbstractMapTrackingModel {
      * @return bool
      * @throws \Exception
      */
-    protected function validate_systemId(string $key, int $val) : bool {
+    protected function validate_systemId(string $key, ?int $val) : bool {
+        if($val === null){
+            return true;
+        }
         $valid = true;
         // check if static system data exists for systemId = $val
         if( !(bool)(new Universe())->getSystemData($val) ){
@@ -369,9 +431,9 @@ class SystemModel extends AbstractMapTrackingModel {
 
     /**
      * setter for statusId
-     * @param $status
+     * @param  $status
      */
-    public function set_status($status){
+    public function set_status( array $status): void{
         if($statusId = (int)$status['id']){
             $this->statusId = $statusId;
         }
@@ -379,10 +441,10 @@ class SystemModel extends AbstractMapTrackingModel {
 
     /**
      * setter for position array
-     * @param $position
+     * @param  $position
      * @return null
      */
-    public function set_position($position){
+    public function set_position( mixed $position): null{
         $position = (array)$position;
         if(count($position) === 2){
             $this->posX = $position['x'];
@@ -424,91 +486,85 @@ class SystemModel extends AbstractMapTrackingModel {
      * @param int $rally
      * @return null|string
      */
-    public function set_rallyUpdated($rally){
+    public function set_rallyUpdated($rally): ?string{
         $rally = (int)$rally;
 
-        switch($rally){
-            case 0:
-                $rally = null;
-                break;
-            case 1:
-                // new rally point set
-                $rally = date('Y-m-d H:i:s', time());
-                break;
-            default:
-                $rally = date('Y-m-d H:i:s', $rally);
-                break;
-        }
+        $rally = match ($rally) {
+            0 => null,
+            // new rally point set
+            1 => date('Y-m-d H:i:s', time()),
+            default => date('Y-m-d H:i:s', $rally),
+        };
 
         return $rally;
     }
 
-    public function get_name(){
+    public function get_name(): mixed {
         return $this->getStaticSystemValue('name');
     }
 
-    public function get_constellationId(){
+    public function get_constellationId(): mixed {
         $constellationData = $this->getStaticSystemValue('constellation');
         return $constellationData ? $constellationData->id : null;
     }
 
-    public function get_constellation(){
+    public function get_constellation(): mixed {
         $constellationData = $this->getStaticSystemValue('constellation');
         return $constellationData ? $constellationData->name : null;
     }
 
-    public function get_regionId(){
+    public function get_regionId(): mixed {
         $constellationData = $this->getStaticSystemValue('constellation');
         return ($constellationData && $constellationData->region) ? $constellationData->region->id : null;
     }
 
-    public function get_region(){
+    public function get_region(): mixed {
         $constellationData = $this->getStaticSystemValue('constellation');
         return ($constellationData && $constellationData->region) ? $constellationData->region->name : null;
     }
 
-    public function get_security(){
+    public function get_security(): mixed {
         return $this->getStaticSystemValue('security');
     }
 
-    public function get_trueSec(){
+    public function get_trueSec(): mixed {
         return $this->getStaticSystemValue('trueSec');
     }
 
-    public function get_effect(){
+    public function get_effect(): mixed {
         return $this->getStaticSystemValue('effect');
     }
 
-    public function get_shattered(){
+    public function get_shattered(): mixed {
         return $this->getStaticSystemValue('shattered');
     }
 
-    public function get_statics(){
+    public function get_statics(): mixed {
         return $this->getStaticSystemValue('statics');
     }
 
-    public function get_planets(){
+    public function get_planets(): mixed {
         return $this->getStaticSystemValue('planets');
     }
 
-    public function get_stations(){
+    public function get_stations(): mixed {
         return $this->getStaticSystemValue('stations');
     }
 
-    public function get_sovereignty(){
+    public function get_sovereignty(): mixed {
         return $this->getStaticSystemValue('sovereignty');
     }
 
-    public function get_factionWar(){
+    public function get_factionWar(): mixed {
         return $this->getStaticSystemValue('factionWar');
     }
 
     /**
      * Event "Hook" function
      * @param self $self
-     * @param $pkeys
+     * @param array<string, mixed> $pkeys
      */
-    public function afterInsertEvent($self, $pkeys){
+    public function afterInsertEvent($self, $pkeys): void{
         $self->clearCacheData();
         $self->logActivity('systemCreate');
     }
@@ -517,9 +573,10 @@ class SystemModel extends AbstractMapTrackingModel {
      * Event "Hook" function
      * return false will stop any further action
      * @param self $self
-     * @param $pkeys
+     * @param array<string, mixed> $pkeys
      * @return bool
      */
+    #[\Override]
     public function beforeUpdateEvent($self, $pkeys) : bool {
         $status = parent::beforeUpdateEvent($self, $pkeys);
 
@@ -547,9 +604,9 @@ class SystemModel extends AbstractMapTrackingModel {
     /**
      * Event "Hook" function
      * @param self $self
-     * @param $pkeys
+     * @param array<string, mixed> $pkeys
      */
-    public function afterUpdateEvent($self, $pkeys){
+    public function afterUpdateEvent($self, $pkeys): void{
         $self->clearCacheData();
         $activity = ($self->isActive()) ? 'systemUpdate' : 'systemDelete';
         $self->logActivity($activity);
@@ -558,9 +615,9 @@ class SystemModel extends AbstractMapTrackingModel {
     /**
      * Event "Hook" function
      * @param self $self
-     * @param $pkeys
+     * @param array<string, mixed> $pkeys
      */
-    public function afterEraseEvent($self, $pkeys){
+    public function afterEraseEvent($self, $pkeys): void{
         $self->clearCacheData();
         $self->logActivity('systemDelete');
     }
@@ -572,7 +629,7 @@ class SystemModel extends AbstractMapTrackingModel {
      */
     public function getNewSignature() : SystemSignatureModel {
         /**
-         * @var $signature SystemSignatureModel
+         * @var SystemSignatureModel $signature
          */
         $signature = self::getNew('SystemSignatureModel');
         $signature->systemId = $this;
@@ -584,6 +641,7 @@ class SystemModel extends AbstractMapTrackingModel {
      * @return Logging\LogInterface
      * @throws Exception\ConfigException
      */
+    #[\Override]
     public function newLog(string $action = '') : Logging\LogInterface{
         return $this->getMap()->newLog($action)->setTempData($this->getLogObjectData());
     }
@@ -600,6 +658,7 @@ class SystemModel extends AbstractMapTrackingModel {
      * @param CharacterModel $characterModel
      * @return bool
      */
+    #[\Override]
     public function hasAccess(CharacterModel $characterModel) : bool {
         return $this->mapId ? $this->mapId->hasAccess($characterModel) : false;
     }
@@ -692,12 +751,15 @@ class SystemModel extends AbstractMapTrackingModel {
      * @return \stdClass[]
      */
     public function getStructuresData() : array {
+        if($this->systemId === null){
+            return [];
+        }
         return $this->getMap()->getStructuresData($this->systemId);
     }
 
     /**
      * get data for all stations in this system
-     * @return array
+     * @return array<string, mixed>
      */
     public function getStationsData() : array {
         return $this->stations ? : [];
@@ -736,50 +798,54 @@ class SystemModel extends AbstractMapTrackingModel {
     }
 
     /**
-     * send rally point poke to various "APIs"
-     * -> send to a Slack channel
-     * -> send to a Discord channel
-     * -> send to an Email
-     * @param array $rallyData
-     * @param CharacterModel $characterModel
-     * @throws Exception\ConfigException
+     * get log handlers a rally point poke would be sent to
+     * -> Slack and/or Discord, if requested in $rallyData and enabled for the map
+     * @param array<string, mixed> $rallyData
+     * @return array<string, mixed> handler config by handler key
      * @throws \Exception
      */
-    public function sendRallyPoke(array $rallyData, CharacterModel $characterModel){
-        // rally log needs at least one handler to be valid
-        $isValidLog = false;
-        $log = new Logging\RallyLog('rallySet', $this->getMap()->getLogChannelData());
+    public function getRallyPokeHandlers(array $rallyData) : array {
+        $handlers = [];
 
         // Slack poke -----------------------------------------------------------------------------
         $slackChannelKey = 'slackChannelRally';
         if(
-            $rallyData['pokeSlack'] === true &&
+            ($rallyData['pokeSlack'] ?? false) === true &&
             $this->getMap()->isSlackChannelEnabled($slackChannelKey)
         ){
-            $isValidLog = true;
-            $log->addHandler('slackRally', null, $this->getMap()->getSlackWebHookConfig($slackChannelKey));
+            $handlers['slackRally'] = $this->getMap()->getSlackWebHookConfig($slackChannelKey);
         }
 
         // Discord poke ---------------------------------------------------------------------------
         $discordChannelKey = 'discordWebHookURLRally';
         if(
-            $rallyData['pokeDiscord'] === true &&
+            ($rallyData['pokeDiscord'] ?? false) === true &&
             $this->getMap()->isDiscordChannelEnabled($discordChannelKey)
         ){
-            $isValidLog = true;
-
-            $log->addHandler('discordRally', null, $this->getMap()->getDiscordWebHookConfig($discordChannelKey));
+            $handlers['discordRally'] = $this->getMap()->getDiscordWebHookConfig($discordChannelKey);
         }
 
-        // Mail poke ------------------------------------------------------------------------------
-        $mailAddressKey = 'RALLY_SET';
-        if(
-            $rallyData['pokeMail'] === true &&
-            $this->getMap()->isMailSendEnabled('RALLY_SET')
-        ){
-            $isValidLog = true;
-            $mailConf = $this->getMap()->getSMTPConfig($mailAddressKey, false);
-            $log->addHandler('mail', 'mail', $mailConf);
+        return $handlers;
+    }
+
+    /**
+     * send rally point poke to various "APIs"
+     * -> send to a Slack channel
+     * -> send to a Discord channel
+     * -> send to an Email
+     * @param  $rallyData
+     * @param CharacterModel $characterModel
+     * @throws Exception\ConfigException
+     * @throws \Exception
+     */
+    public function sendRallyPoke( array $rallyData, CharacterModel $characterModel): void{
+        $log = new Logging\RallyLog('rallySet', $this->getMap()->getLogChannelData());
+
+        // rally log needs at least one handler to be valid
+        $handlers = $this->getRallyPokeHandlers($rallyData);
+        $isValidLog = !empty($handlers);
+        foreach($handlers as $handlerKey => $handlerConfig){
+            $log->addHandler($handlerKey, null, $handlerConfig);
         }
 
         // Buffer log -----------------------------------------------------------------------------
@@ -798,23 +864,15 @@ class SystemModel extends AbstractMapTrackingModel {
     /**
      * set system type based on security
      */
-    public function setType(){
-        switch($this->security){
-            case 'H':
-            case 'L':
-            case '0.0':
-            case 'T':
-                $typeId = 2; // k-space
-                break;
-            case 'A':
-                $typeId = 3; // a-space
-                break;
-            default:
-                $typeId = 1; // w-space
-        }
+    public function setType(): void{
+        $typeId = match ($this->security) {
+            'H', 'L', '0.0', 'T' => 2,
+            'A' => 3,
+            default => 1,
+        };
 
         /**
-         * @var $type MapTypeModel
+         * @var MapTypeModel $type
          */
         $type = $this->rel('typeId');
         $type->getById($typeId);
@@ -835,7 +893,7 @@ class SystemModel extends AbstractMapTrackingModel {
     /**
      * get object relevant data for model log
      * @param bool $fullData
-     * @return array
+     * @return array<string, mixed>
      */
     public function getLogObjectData($fullData = false) : array{
         $objectData = [
@@ -860,17 +918,15 @@ class SystemModel extends AbstractMapTrackingModel {
 
     /**
      * @param string $stamp
-     * @return array|null
+     * @return array<string, mixed>|null
      */
     public function getSignatureHistoryEntry(string $stamp) : ?array {
-        $signatureHistoryData = array_filter($this->getSignaturesHistory(), function($historyEntry) use ($stamp){
-            return md5($historyEntry['stamp']) == $stamp;
-        });
+        $signatureHistoryData = array_filter($this->getSignaturesHistory(), fn($historyEntry) => md5((string) $historyEntry['stamp']) == $stamp);
         return empty($signatureHistoryData) ? null : reset($signatureHistoryData);
     }
 
     /**
-     * @return array
+     * @return array<string, mixed>
      */
     public function getSignaturesHistory() : array {
         if(!is_array($signaturesHistoryData = $this->getCacheData(self::DATA_CACHE_KEY_SIGNATURES_HISTORY))){
@@ -914,7 +970,8 @@ class SystemModel extends AbstractMapTrackingModel {
     /**
      * @see parent
      */
-    public function clearCacheData(){
+    #[\Override]
+    public function clearCacheData(): void{
         parent::clearCacheData();
 
         // clear map cache as well
@@ -937,6 +994,7 @@ class SystemModel extends AbstractMapTrackingModel {
      * @return bool
      * @throws \Exception
      */
+    #[\Override]
     public static function setup($db = null, $table = null, $fields = null){
         if($status = parent::setup($db, $table, $fields)){
             $status = parent::setMultiColumnIndex(['mapId', 'systemId'], true);

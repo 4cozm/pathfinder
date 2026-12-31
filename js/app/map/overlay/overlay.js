@@ -480,23 +480,27 @@ define([
             hoverIntent: {
                 over: function(e){
                     let map = getMapObjectFromOverlayIcon(this);
-                    let connections = MapUtil.searchConnectionsByScopeAndType(map, 'wh', ['wh_eol']);
+                    let eolTypes = MapUtil.allConnectionEolStatusTypes();
+                    let connections = MapUtil.searchConnectionsByScopeAndType(map, 'wh', eolTypes);
                     let serverDate = Util.getServerTime();
+                    let phaseLabel = {'wh_eol1': 'Ph.1', 'wh_eol2': 'Ph.2', 'wh_eol3': 'Ph.3'};
 
                     for(let connection of connections){
                         // "super EOL" connections already show a permanent countdown timer -> skip hover label
-                        if(connection.hasType('wh_super_eol')){
+                        if(connection.hasType('wh_eol2')){
                             continue;
                         }
 
+                        let activePhase = eolTypes.find(t => connection.hasType(t)) || 'wh_eol1';
                         let eolTimestamp = connection.getParameter('eolUpdated');
                         let eolDate = Util.convertTimestampToServerTime(eolTimestamp);
                         let diff = Util.getTimeDiffParts(eolDate, serverDate);
+                        let label = (phaseLabel[activePhase] || 'EOL') + '&nbsp;<i class="fas fa-fw fa-hourglass-end"></i>&nbsp;' + Util.formatTimeParts(diff);
 
                         connection.addOverlay([
                             'Label',
                             {
-                                label: '<i class="fas fa-fw fa-hourglass-end"></i>&nbsp;' + Util.formatTimeParts(diff),
+                                label: label,
                                 id: MapOverlayUtil.config.connectionOverlayEolId,
                                 cssClass: [MapOverlayUtil.config.componentOverlayClass, 'eol'].join(' '),
                                 location: 0.25
@@ -506,7 +510,7 @@ define([
                 },
                 out: function(e){
                     let map = getMapObjectFromOverlayIcon(this);
-                    let connections = MapUtil.searchConnectionsByScopeAndType(map, 'wh', ['wh_eol']);
+                    let connections = MapUtil.searchConnectionsByScopeAndType(map, 'wh', MapUtil.allConnectionEolStatusTypes());
 
                     for(let connection of connections){
                         connection.removeOverlay(MapOverlayUtil.config.connectionOverlayEolId);
@@ -635,7 +639,7 @@ define([
 
     /**
      * start (once) the "super EOL" countdown timer task for a map
-     * -> permanently refreshes the timer label overlay on all "wh_super_eol" connections (every second)
+     * -> permanently refreshes the timer label overlay on all "wh_eol2" (super EOL) connections (every second)
      * @param map
      */
     let startSuperEolTimer = map => {
@@ -653,7 +657,8 @@ define([
             existingTask.stop();
         }
 
-        let eolExpire = (Init.connectionExpire && Init.connectionExpire.eol) || 15300;
+        // "eolUpdated" is reset for each EOL phase -> countdown starts with phase 2
+        let eolExpire = (Init.connectionExpire && Init.connectionExpire.superEol) || 3600;
 
         let task = Cron.new(taskName, {precision: 'seconds', interval: 1, timeout: 200});
         task.task = () => {
@@ -663,7 +668,7 @@ define([
                 return;
             }
 
-            let connections = MapUtil.searchConnectionsByScopeAndType(map, 'wh', ['wh_super_eol']);
+            let connections = MapUtil.searchConnectionsByScopeAndType(map, 'wh', ['wh_eol2']);
             if(!connections.length){
                 return;
             }
@@ -826,8 +831,8 @@ define([
 
                             let html = '<div><table>';
                             html += '<tr><td>' + connection.id + '</td><td class="text-right">' + data.id + '</td></tr>';
-                            html += '<tr><td>Scope:</td><td class="text-right">' + data.scope + '</td></tr>';
-                            html += '<tr><td>Type:</td><td class="text-right">' + data.type.toString() + '</td></tr>';
+                            html += '<tr><td>Scope:</td><td class="text-right">' + Util.htmlEncode(data.scope) + '</td></tr>';
+                            html += '<tr><td>Type:</td><td class="text-right">' + Util.htmlEncode(data.type.toString()) + '</td></tr>';
                             html += '</table></div>';
 
                             return $(html).on('click', function(){
@@ -851,8 +856,8 @@ define([
 
                             let html = '<div><table>';
                             html += '<tr><td>' + endpoint.id + '</td><td class="text-right"></td></tr>';
-                            html += '<tr><td>Scope:</td><td class="text-right">' + endpoint.scope + '</td></tr>';
-                            html += '<tr><td>Type:</td><td class="text-right">' + types.toString() + '</td></tr>';
+                            html += '<tr><td>Scope:</td><td class="text-right">' + Util.htmlEncode(endpoint.scope) + '</td></tr>';
+                            html += '<tr><td>Type:</td><td class="text-right">' + Util.htmlEncode(types.toString()) + '</td></tr>';
                             html += '</table></div>';
 
                             return $(html).on('click', function(){

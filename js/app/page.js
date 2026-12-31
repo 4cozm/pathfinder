@@ -297,6 +297,16 @@ define([
                     action: 'Fullscreen'
                 } : null,{
                     type: 'button',
+                    label: (document.documentElement.getAttribute('data-theme') === 'light') ? '다크 테마' : '라이트 테마',
+                    icon: (document.documentElement.getAttribute('data-theme') === 'light') ? 'fa-moon' : 'fa-sun',
+                    action: 'ThemeLight'
+                },{
+                    type: 'button',
+                    label: (document.documentElement.getAttribute('data-theme') === 'high-contrast') ? '기본 대비' : '고대비',
+                    icon: 'fa-adjust',
+                    action: 'ThemeContrast'
+                },{
+                    type: 'button',
                     label: '알림 테스트',
                     icon: 'fa-volume-up',
                     action: 'NotificationTest'
@@ -756,6 +766,26 @@ define([
                         case 'Fullscreen':
                             toggleFullScreen(document.body);
                             break;
+                        case 'ThemeLight': {
+                            let current = localStorage.getItem('pf_theme');
+                            if(current === 'light'){
+                                localStorage.removeItem('pf_theme');
+                            }else{
+                                localStorage.setItem('pf_theme', 'light');
+                            }
+                            location.reload();
+                            break;
+                        }
+                        case 'ThemeContrast': {
+                            let current = localStorage.getItem('pf_theme');
+                            if(current === 'high-contrast'){
+                                localStorage.removeItem('pf_theme');
+                            }else{
+                                localStorage.setItem('pf_theme', 'high-contrast');
+                            }
+                            location.reload();
+                            break;
+                        }
                         case 'NotificationTest':
                             Util.showNotify({
                                 title: 'Test Notification',

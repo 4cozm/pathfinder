@@ -97,13 +97,12 @@ class CharacterUpdate extends AbstractCron
      * @param \Base $f3
      * @throws \Exception
      */
-    function deleteLogData(\Base $f3)
-    {
+    function deleteLogData(\Base $f3): void{
         $this->logStart(__FUNCTION__, false);
         $logInactiveTime = $this->getCharacterLogInactiveTime($f3);
 
         /**
-         * @var $characterLogModel Pathfinder\CharacterLogModel
+         * @var Pathfinder\CharacterLogModel $characterLogModel
          */
         $characterLogModel = Pathfinder\AbstractPathfinderModel::getNew('CharacterLogModel');
 
@@ -123,7 +122,7 @@ class CharacterUpdate extends AbstractCron
             $total = count($characterLogs);
             foreach ($characterLogs as $characterLog) {
                 /**
-                 * @var $characterLog Pathfinder\CharacterLogModel
+                 * @var Pathfinder\CharacterLogModel $characterLog
                  */
                 if (is_object($characterLog->characterId)) {
                     if ($accessToken = $characterLog->characterId->getAccessToken()) {
@@ -203,12 +202,11 @@ class CharacterUpdate extends AbstractCron
      * @param \Base $f3
      * @throws \Exception
      */
-    function cleanUpCharacterData(\Base $f3)
-    {
+    function cleanUpCharacterData(\Base $f3): void{
         $this->logStart(__FUNCTION__, false);
 
         /**
-         * @var $characterModel Pathfinder\CharacterModel
+         * @var Pathfinder\CharacterModel $characterModel
          */
         $characterModel = Pathfinder\AbstractPathfinderModel::getNew('CharacterModel');
 
@@ -220,7 +218,7 @@ class CharacterUpdate extends AbstractCron
         if (is_object($characters)) {
             foreach ($characters as $character) {
                 /**
-                 * @var $character Pathfinder\CharacterModel
+                 * @var Pathfinder\CharacterModel $character
                  */
                 $character->kick();
                 $character->save();
@@ -237,12 +235,11 @@ class CharacterUpdate extends AbstractCron
      * @param \Base $f3
      * @throws \Exception
      */
-    function deleteAuthenticationData(\Base $f3)
-    {
+    function deleteAuthenticationData(\Base $f3): void{
         $this->logStart(__FUNCTION__, false);
 
         /**
-         * @var $authenticationModel Pathfinder\CharacterAuthenticationModel
+         * @var Pathfinder\CharacterAuthenticationModel $authenticationModel
          */
         $authenticationModel = Pathfinder\AbstractPathfinderModel::getNew('CharacterAuthenticationModel');
 

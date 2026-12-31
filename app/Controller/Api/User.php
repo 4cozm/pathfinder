@@ -16,8 +16,25 @@ use Exodus4D\Pathfinder\Exception;
 
 class User extends Controller\Controller{
 
-    // captcha specific session keys
-    const SESSION_CAPTCHA_ACCOUNT_UPDATE            = 'SESSION.CAPTCHA.ACCOUNT.UPDATE';
+    // Methods that do not require an authenticated session
+    private const array PUBLIC_METHODS = ['getCookieCharacter', 'getCaptcha', 'logout', 'getEveServerStatus'];
+
+    /**
+     * Require a valid login for all methods except the public allow-list.
+     * User extends Controller (not AccessController) so we enforce it here,
+     * with the same checks as AccessController (login timer, ban, kick, allowlist).
+     */
+    #[\Override]
+    public function beforeroute(\Base $f3, array $params): bool {
+        $return = parent::beforeroute($f3, $params);
+        if($return && !in_array($params['action'] ?? '', self::PUBLIC_METHODS, true) && $this->isLoggedIn($f3) !== 'OK'){
+            $this->logoutCharacter($f3);
+            $return = false;
+        }
+        return $return;
+    }
+
+    // captcha session key (account deletion only)
     const SESSION_CAPTCHA_ACCOUNT_DELETE            = 'SESSION.CAPTCHA.ACCOUNT.DELETE';
 
     // user specific session keys
@@ -38,9 +55,9 @@ class User extends Controller\Controller{
 
     /**
      * valid reasons for captcha images
-     * @var array
+     * @var array<string, mixed>
      */
-    private static $captchaReason = [self::SESSION_CAPTCHA_ACCOUNT_UPDATE, self::SESSION_CAPTCHA_ACCOUNT_DELETE];
+    private static $captchaReason = [self::SESSION_CAPTCHA_ACCOUNT_DELETE];
 
     /**
      * login a valid character
@@ -55,6 +72,18 @@ class User extends Controller\Controller{
             // check if character belongs to current user
             // -> If there is already a logged in user! (e.g. multi character use)
             $currentUser = $this->getUser();
+
+            if(
+                is_null($currentUser) ||
+                $currentUser->_id !== $user->_id
+            ){
+                // new session id before any SESSION.* write (getUser() above has started the session)
+                // -> not on a character switch of the same user: other map tabs still send the old id
+                session_regenerate_id(true);
+                // new CSRF token too: the old one was printed on the (public) login page
+                $this->getF3()->clear(self::SESSION_KEY_CSRF_TOKEN);
+            }
+
             $timezone = $this->getF3()->get('getTimeZone')();
 
             $sessionCharacters = [
@@ -115,9 +144,9 @@ class User extends Controller\Controller{
      * @param \Base $f3
      * @throws \Exception
      */
-    public function getCookieCharacter(\Base $f3){
+    public function getCookieCharacter(\Base $f3): void{
         $data = $f3->get('POST');
-        $cookieName = (string)$data['cookie'];
+        $cookieName = (string)($data['cookie'] ?? '');
 
         $return = (object) [];
         $return->ccpImageServer = Config::getPathfinderData('api.ccp_image_server');
@@ -126,7 +155,7 @@ class User extends Controller\Controller{
         if( !empty($cookieData = $this->getCookieByName($cookieName) )){
             // cookie data is valid -> validate data against DB (security check!)
             // -> add characters WITHOUT permission to log in too!
-            if( !empty($characters = $this->getCookieCharacters(array_slice($cookieData, 0, 1, true), false)) ){
+            if( !empty($characters = $this->getCookieCharacters(array_slice($cookieData, 0, 1, true), false, false)) ){
                 // character is valid and allowed to login
                 $return->character = reset($characters)->getData();
                 // get Session status for character
@@ -140,7 +169,7 @@ class User extends Controller\Controller{
             }else{
                 $characterError = (object) [];
                 $characterError->type = 'warning';
-                $characterError->text = 'This can happen through "invalid cookies(SSO)", "login restrictions", "ESI problems".';
+                $characterError->message = 'This can happen through "invalid cookies(SSO)", "login restrictions", "ESI problems".';
                 $return->error[] = $characterError;
             }
         }
@@ -152,7 +181,7 @@ class User extends Controller\Controller{
      * get captcha image and store key to session
      * @param \Base $f3
      */
-    public function getCaptcha(\Base $f3){
+    public function getCaptcha(\Base $f3): void{
         $data = $f3->get('POST');
 
         $return = (object) [];
@@ -196,9 +225,15 @@ class User extends Controller\Controller{
      * @param \Base $f3
      * @throws \Exception
      */
-    public function logout(\Base $f3){
+    public function logout(\Base $f3): void{
         $data = $f3->get('POST');
-        $deleteCookie = (bool)$data['deleteCookie'];
+        $deleteCookie = (bool)($data['deleteCookie'] ?? false);
+
+        // logout also ends cookie login -> ask CCP to revoke the ESI "refresh_token" (best effort)
+        // -> no SQL cache (ttl 0): the token may have rotated seconds ago
+        if($deleteCookie && ($activeCharacter = $this->getCharacter(0))){
+            (new Controller\Ccp\Sso())->revokeRefreshToken($activeCharacter);
+        }
 
         $this->logoutCharacter($f3, false, true, true, $deleteCookie, 200);
     }
@@ -209,23 +244,27 @@ class User extends Controller\Controller{
      * @param \Base $f3
      * @throws \Exception
      */
-    public function openIngameWindow(\Base $f3){
+    public function openIngameWindow(\Base $f3): void{
         $data = $f3->get('POST');
 
         $return = (object) [];
         $return->error = [];
 
-        if( $targetId = (int)$data['targetId']){
+        if( $targetId = (int)($data['targetId'] ?? 0)){
             $activeCharacter = $this->getCharacter();
 
-            $response =  $f3->ccpClient()->send('openWindow', $targetId, $activeCharacter->getAccessToken());
+            if($activeCharacter){
+                $response =  $f3->ccpClient()->send('openWindow', $targetId, $activeCharacter->getAccessToken());
+            }else{
+                $response = null;
+            }
 
             if(empty($response)){
                 $return->targetId = $targetId;
             }else{
                 $error = (object) [];
                 $error->type = 'error';
-                $error->text = $response['error'];
+                $error->text = $response['error'] ?? '';
                 $return->error[] = $error;
             }
         }
@@ -240,16 +279,11 @@ class User extends Controller\Controller{
      * @param \Base $f3
      * @throws \Exception
      */
-    public function saveAccount(\Base $f3){
+    public function saveAccount(\Base $f3): void{
         $data = $f3->get('POST');
 
         $return = (object)[];
         $return->error = [];
-
-        $captcha = $f3->get(self::SESSION_CAPTCHA_ACCOUNT_UPDATE);
-
-        // reset captcha -> forces user to enter new one
-        $f3->clear(self::SESSION_CAPTCHA_ACCOUNT_UPDATE);
 
         $newUserData = null;
 
@@ -258,64 +292,50 @@ class User extends Controller\Controller{
 
             try{
                 if($activeCharacter = $this->getCharacter()){
-                    $user = $activeCharacter->getUser();
-
-                    // captcha is send -> check captcha ---------------------------------------------------------------
-                    if(isset($formData['captcha']) && !empty($formData['captcha'])){
-                        if($formData['captcha'] === $captcha){
-                            // change/set sensitive user data requires captcha!
-
-                            // set username
-                            if(isset($formData['name']) && !empty($formData['name'])){
-                                $user->name = $formData['name'];
-                            }
-
-                            // set email
-                            if(
-                                isset($formData['email']) &&
-                                isset($formData['email_confirm']) &&
-                                !empty($formData['email']) &&
-                                !empty($formData['email_confirm']) &&
-                                $formData['email'] == $formData['email_confirm']
-                            ){
-                                $user->email = $formData['email'];
-                            }
-
-                            // save/update user model
-                            // this will fail if model validation fails!
+                    if($user = $activeCharacter->getUser()){
+                        if(isset($formData['name']) && !empty($formData['name'])){
+                            $user->name = $formData['name'];
                             $user->save();
-
-                        }else{
-                            // captcha was send but not valid -> return error
-                            $captchaError = (object)[];
-                            $captchaError->type = 'error';
-                            $captchaError->text = 'Captcha does not match';
-                            $return->error[] = $captchaError;
                         }
                     }
 
                     // sharing config ---------------------------------------------------------------------------------
                     if(isset($formData['share'])){
-                        $privateSharing = (int)$formData['privateSharing'];
-                        $corporationSharing = (int)$formData['corporationSharing'];
-                        $allianceSharing = (int)$formData['allianceSharing'];
+                        // a missing key means the checkbox was not rendered (no alliance / no share right) -> no change
+                        $privateSharing = isset($formData['privateSharing']) ? (int)$formData['privateSharing'] : null;
+                        $corporationSharing = isset($formData['corporationSharing']) ? (int)$formData['corporationSharing'] : null;
+                        $allianceSharing = isset($formData['allianceSharing']) ? (int)$formData['allianceSharing'] : null;
 
                         // update private/corp/ally
                         $corporation = $activeCharacter->getCorporation();
                         $alliance = $activeCharacter->getAlliance();
 
-                        if(is_object($corporation)){
-                            $corporation->shared = $corporationSharing;
-                            $corporation->save();
+                        // corp/alliance flags apply to every member -> need a right/role to change them
+                        if($corporationSharing !== null && is_object($corporation) && (int)$corporation->shared !== $corporationSharing){
+                            if($activeCharacter->hasMapRight(3, 'map_share')){
+                                $corporation->shared = $corporationSharing;
+                                $corporation->save();
+                            }else{
+                                $return->error[] = (new Exception\ValidationException('Changing corporation sharing needs the "map_share" right', 'corporationSharing'))->getError();
+                            }
                         }
 
-                        if(is_object($alliance)){
-                            $alliance->shared = $allianceSharing;
-                            $alliance->save();
+                        if($allianceSharing !== null && is_object($alliance) && (int)$alliance->shared !== $allianceSharing){
+                            if(
+                                $activeCharacter->get('roleId', true) &&
+                                in_array($activeCharacter->roleId->name, ['SUPER', 'CORPORATION'], true)
+                            ){
+                                $alliance->shared = $allianceSharing;
+                                $alliance->save();
+                            }else{
+                                $return->error[] = (new Exception\ValidationException('Changing alliance sharing needs a corporation admin role', 'allianceSharing'))->getError();
+                            }
                         }
 
-                        $activeCharacter->shared = $privateSharing;
-                        $activeCharacter->save();
+                        if($privateSharing !== null){
+                            $activeCharacter->shared = $privateSharing;
+                            $activeCharacter->save();
+                        }
                     }
 
                     // character config -------------------------------------------------------------------------------
@@ -326,12 +346,12 @@ class User extends Controller\Controller{
                     }
 
                     // get fresh updated user object
-                    $newUserData = $user->getData();
+                    if($user){
+                        $newUserData = $user->getData();
+                    }
                 }
 
-            }catch(Exception\ValidationException $e){
-                $return->error[] = $e->getError();
-            }catch(Exception\RegistrationException $e){
+            }catch(Exception\ValidationException|Exception\RegistrationException $e){
                 $return->error[] = $e->getError();
             }
 
@@ -347,7 +367,7 @@ class User extends Controller\Controller{
      * @param \Base $f3
      * @throws \Exception
      */
-    public function deleteAccount(\Base $f3){
+    public function deleteAccount(\Base $f3): void{
         $data = $f3->get('POST.formData');
         $return = (object) [];
 

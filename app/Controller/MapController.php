@@ -18,7 +18,7 @@ class MapController extends AccessController {
      * @param \Base $f3
      * @throws \Exception
      */
-    public function init(\Base $f3) {
+    public function init(\Base $f3): void {
         $resource = Resource::instance();
         $resource->register('script', 'app/mappage');
 
@@ -26,6 +26,9 @@ class MapController extends AccessController {
 
         // characterId
         $f3->set('tplCharacterId', $character->id);
+
+        // CSRF token for the character switch (POST)
+        $f3->set('tplCsrfToken', self::getCsrfToken($f3));
 
         // page title
         $f3->set('tplPageTitle', $character->name . ' | ' .  Config::getPathfinderData('name'));

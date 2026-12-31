@@ -15,38 +15,106 @@ use Exodus4D\Pathfinder\Model\Pathfinder;
 class Map extends AbstractRestController {
 
     /**
-     * error message missing character right for map create
-     */
-    const ERROR_MAP_CREATE = 'Character %s does not have sufficient rights for map create';
-
-    /**
      * error message missing character right for map delete
      */
     const ERROR_MAP_DELETE = 'Character %s does not have sufficient rights for map delete';
+
+    /**
+     * error message missing character right (e.g. map_update)
+     */
+    const ERROR_MAP_RIGHT = 'Character %s does not have sufficient rights for %s';
+
+    /**
+     * error message map limit ('max_count') reached for map type
+     */
+    const ERROR_MAP_COUNT = 'Map limit reached: max %d %s maps. Delete a map first';
+
+    /**
+     * error message no corporation/alliance to own a new map of that type
+     */
+    const ERROR_MAP_OWNER = 'Character %s has no corporation or alliance for this map type';
+
+    /**
+     * request keys for map sharing (map_share right)
+     */
+    const SHARE_KEYS = ['mapCharacters', 'mapCorporations', 'mapAlliances'];
+
+    /**
+     * get map settings that are not part of the map data (webhook URLs)
+     * -> map settings dialog, map_update right only
+     * @param \Base $f3
+     * @param       $params
+     * @throws \Exception
+     */
+    public function get(\Base $f3,  array $params) : void {
+        $webhookData = [];
+
+        if($mapId = (int)($params['id'] ?? 0)){
+            $activeCharacter = $this->getCharacter();
+
+            /**
+             * @var Pathfinder\MapModel $map
+             */
+            $map = Pathfinder\AbstractPathfinderModel::getNew('MapModel');
+            $map->getById($mapId);
+            if($map->hasAccess($activeCharacter)){
+                if(!$activeCharacter->hasMapRight((int)$map->get('typeId', true), 'map_update')){
+                    $this->errorRight($f3, 'map_update');
+                    return;
+                }
+                $webhookData = $map->getWebhookData();
+            }
+        }
+
+        $this->out($webhookData);
+    }
 
     /**
      * @param \Base $f3
      * @param       $test
      * @throws \Exception
      */
-    public function put(\Base $f3, $test){
-        $requestData = $this->getRequestData($f3);
+    public function put(\Base $f3,  array $test) : void {
+        $requestData = self::normalizeRequestType($this->getRequestData($f3));
         $activeCharacter = $this->getCharacter();
 
+        // this fork: empty map model -> only SUPER and characters with "canEdit" in character_acl can create maps
+        // (same result as in v2, see MapModel->hasRight())
         /**
-         * @var $map Pathfinder\MapModel
+         * @var Pathfinder\MapModel $newMap
          */
-        $map = Pathfinder\AbstractPathfinderModel::getNew('MapModel');
-
-        if(!$map->hasRight($activeCharacter, 'map_create')){
-            $f3->set('HALT', true);
-            $f3->error(401, sprintf(self::ERROR_MAP_CREATE, $activeCharacter->name));
+        $newMap = Pathfinder\AbstractPathfinderModel::getNew('MapModel');
+        if(
+            !$newMap->hasRight($activeCharacter, 'map_create') ||
+            !$activeCharacter->hasMapRight(self::getRequestTypeId($requestData), 'map_create')
+        ){
+            $this->errorRight($f3, 'map_create');
             return;
         }
 
-        $map->setData($requestData);
-        $mapData = $this->update($map, $requestData)->getData();
-        $this->out($mapData);
+        /**
+         * @var Pathfinder\MapTypeModel $mapType
+         */
+        $mapType = Pathfinder\AbstractPathfinderModel::getNew('MapTypeModel');
+        $mapType->getById(self::getRequestTypeId($requestData));
+        if($activeCharacter && !$mapType->dry() && $activeCharacter->getFreeMapSlots($mapType->name) < 1){
+            $f3->set('HALT', true);
+            $f3->error(403, sprintf(self::ERROR_MAP_COUNT, Config::getMapsDefaultConfig($mapType->name)['max_count'], $mapType->name));
+            return;
+        }
+
+        /**
+         * @var Pathfinder\MapModel $map
+         */
+        $map = Pathfinder\AbstractPathfinderModel::getNew('MapModel');
+        // SQL inserts take the DB column default, which older installs created as 0 -> use the MapModel default
+        $map->resetFields(['allowUnknownSystems', 'granularK162']);
+        if(!$map = $this->update($map, $requestData, true)){
+            $this->errorOwner($f3);
+            return;
+        }
+
+        $this->out($map->getData());
     }
 
     /**
@@ -54,22 +122,54 @@ class Map extends AbstractRestController {
      * @param       $params
      * @throws \Exception
      */
-    public function patch(\Base $f3, $params){
-        $requestData = $this->getRequestData($f3);
+    public function patch(\Base $f3,  array $params) : void {
+        $requestData = self::normalizeRequestType($this->getRequestData($f3));
         $mapData = [];
 
         if($mapId = (int)$params['id']){
             $activeCharacter = $this->getCharacter();
 
             /**
-             * @var $map Pathfinder\MapModel
+             * @var Pathfinder\MapModel $map
              */
             $map = Pathfinder\AbstractPathfinderModel::getNew('MapModel');
             $map->getById($mapId);
-            // [SECURITY FIX F4-rest-idor-map] 조회 권한(hasAccess)만으로 맵 설정/공유 ACL 수정을 허용하면
-            // 뷰 전용 멤버(canEdit=0)가 맵을 변경할 수 있다. put()/delete() 와 동일하게 편집 권한(hasRight)으로 게이팅한다.
-            if($map->hasRight($activeCharacter, 'map_update')){
-                $mapData = $this->update($map, $requestData)->getData(true);
+            if($map->hasAccess($activeCharacter)){
+                $typeId = (int)$map->get('typeId', true);
+                // shared map -> only the owner (creator, or creator's corp/alliance) may change sharing or type
+                $isOwner = $map->isOwnedBy($activeCharacter);
+                $canUpdate = $activeCharacter->hasMapRight($typeId, 'map_update');
+                $canShare = $isOwner && $activeCharacter->hasMapRight($typeId, 'map_share');
+
+                if(!$canUpdate && !$canShare){
+                    $this->errorRight($f3, 'map_update');
+                    return;
+                }
+
+                if(!$canUpdate){
+                    // share right only -> drop map settings
+                    $requestData = array_intersect_key($requestData, array_flip(self::SHARE_KEYS));
+                }
+
+                // type change removes the old corp/alliance access -> needs delete right
+                $newTypeId = self::getRequestTypeId($requestData);
+                if(
+                    $newTypeId && $newTypeId !== $typeId &&
+                    (
+                        !$isOwner ||
+                        !$activeCharacter->hasMapRight($typeId, 'map_delete') ||
+                        !$activeCharacter->hasMapRight($newTypeId, 'map_update')
+                    )
+                ){
+                    $this->errorRight($f3, 'map type change');
+                    return;
+                }
+
+                if(!$map = $this->update($map, $requestData, $canShare)){
+                    $this->errorOwner($f3);
+                    return;
+                }
+                $mapData = $map->getData(true);
             }
         }
 
@@ -81,23 +181,21 @@ class Map extends AbstractRestController {
      * @param       $params
      * @throws \Exception
      */
-    public function delete(\Base $f3, $params){
+    public function delete(\Base $f3,  array $params) : void {
         $deletedMapIds = [];
 
         if($mapId = (int)$params['id']){
             $activeCharacter = $this->getCharacter();
 
             /**
-             * @var $map Pathfinder\MapModel
+             * @var Pathfinder\MapModel $map
              */
             $map = Pathfinder\AbstractPathfinderModel::getNew('MapModel');
             $map->getById($mapId);
 
             if($map->hasAccess($activeCharacter)){
                 // check if character has delete right for map type
-                $hasRight = $map->hasRight($activeCharacter, 'map_delete');
-
-                if($hasRight){
+                if($activeCharacter->hasMapRight((int)$map->get('typeId', true), 'map_delete')){
                     $map->setActive(false);
                     $map->save($activeCharacter);
                     $deletedMapIds[] = $mapId;
@@ -115,16 +213,37 @@ class Map extends AbstractRestController {
 
     /**
      * @param Pathfinder\MapModel $map
-     * @param array               $mapData
-     * @return Pathfinder\MapModel
+     * @param array<string, mixed>               $mapData
+     * @return Pathfinder\MapModel|null null if nothing was saved (no owner for the new map type)
      * @throws \Exception
      */
-    private function update(Pathfinder\MapModel $map, array $mapData) : Pathfinder\MapModel {
+    private function update(Pathfinder\MapModel $map,  $mapData, bool $canShare) : ?Pathfinder\MapModel {
         $activeCharacter = $this->getCharacter();
+
+        $isNew = $map->dry();
+
+        // new map or type change -> the character's own corp/alliance gets access -> it must exist
+        // -> checked before setData(), so a refused map is never changed
+        $newTypeId = (int)($mapData['typeId'] ?? 0);
+        if(
+            ($isNew || ($newTypeId && $newTypeId !== (int)$map->get('typeId', true))) &&
+            !$activeCharacter?->getMapOwner($newTypeId)
+        ){
+            return null;
+        }
 
         $map->setData($mapData);
         $typeChange = $map->changed('typeId');
         $map->save($activeCharacter);
+
+        // access ids for $setMapAccess(): new map or type change -> owner only,
+        // no share right or no share data sent -> null (access unchanged)
+        $getAccessIds = function(Pathfinder\AbstractPathfinderModel $primaryModel, string $key) use ($isNew, $typeChange, $canShare, $mapData) : ?array {
+            if($isNew || $typeChange){
+                return [$primaryModel->_id];
+            }
+            return $canShare ? ($mapData[$key] ?? null) : null;
+        };
 
         // save global map access. Depends on map "type" --------------------------------------------------------------
         /**
@@ -138,7 +257,7 @@ class Map extends AbstractRestController {
             $deleted = 0;
             if(is_array($modelIds)){
                 // remove primaryModel id (-> re-add later)
-                $modelIds = array_diff(array_map('intval', $modelIds), [$primaryModel->_id]);
+                $modelIds = array_diff(array_map(intval(...), $modelIds), [$primaryModel->_id]);
 
                 // avoid abuse -> respect share limits (-1 is because the primaryModel has also access)
                 $modelIds = array_slice($modelIds, 0, max($maxShared - 1, 0));
@@ -151,13 +270,13 @@ class Map extends AbstractRestController {
 
                 $compare = $map->compareAccess($modelIds);
 
-                foreach((array)$compare['old'] as $modelId) {
+                foreach((array)($compare['old'] ?? []) as $modelId) {
                     $deleted += $map->removeFromAccess($modelId);
                 }
 
                 $modelClass = (new \ReflectionClass($primaryModel))->getShortName();
                 $tempModel = Pathfinder\AbstractPathfinderModel::getNew($modelClass);
-                foreach((array)$compare['new'] as $modelId) {
+                foreach((array)($compare['new'] ?? []) as $modelId) {
                     $tempModel->getById($modelId);
                     if(
                         $tempModel->valid() &&
@@ -180,14 +299,14 @@ class Map extends AbstractRestController {
         if($map->isPrivate()){
             $accessChangeCount = $setMapAccess(
                 $activeCharacter,
-                $typeChange ? [$activeCharacter->_id] : $mapData['mapCharacters'],
+                $getAccessIds($activeCharacter, 'mapCharacters'),
                 (int)$mapDefaultConf['private']['max_shared']
             );
         }elseif($map->isCorporation()){
             if($corporation = $activeCharacter->getCorporation()){
                 $accessChangeCount = $setMapAccess(
                     $corporation,
-                    $typeChange ? [$corporation->_id] : $mapData['mapCorporations'],
+                    $getAccessIds($corporation, 'mapCorporations'),
                     (int)$mapDefaultConf['corporation']['max_shared']
                 );
             }
@@ -195,7 +314,7 @@ class Map extends AbstractRestController {
             if($alliance = $activeCharacter->getAlliance()){
                 $accessChangeCount = $setMapAccess(
                     $alliance,
-                    $typeChange ? [$alliance->_id] : $mapData['mapAlliances'],
+                    $getAccessIds($alliance, 'mapAlliances'),
                     (int)$mapDefaultConf['alliance']['max_shared']
                 );
             }
@@ -222,13 +341,11 @@ class Map extends AbstractRestController {
      * @param Pathfinder\MapModel $map
      * @throws \Exception
      */
-    protected function broadcastMapAccess(Pathfinder\MapModel $map){
+    protected function broadcastMapAccess(Pathfinder\MapModel $map): void {
         $mapAccess =  [
             'id' => $map->_id,
             'name' => $map->name,
-            'characterIds' => array_map(function($data){
-                return $data->id;
-            }, $map->getCharactersData())
+            'characterIds' => array_map(fn($data) => $data->id, $map->getCharactersData())
         ];
 
         $this->getF3()->webSocket()->write('mapAccess', $mapAccess);
@@ -241,7 +358,53 @@ class Map extends AbstractRestController {
      * broadcast map delete information to clients
      * @param int $mapId
      */
-    private function broadcastMapDeleted(int $mapId){
+    private function broadcastMapDeleted(int $mapId): void{
         $this->getF3()->webSocket()->write('mapDeleted', $mapId);
+    }
+
+    /**
+     * send 401 for a missing map right
+     * @param \Base  $f3
+     * @param string $right
+     */
+    protected function errorRight(\Base $f3, string $right) : void {
+        $f3->set('HALT', true);
+        $f3->error(401, sprintf(self::ERROR_MAP_RIGHT, $this->getCharacter()->name, $right));
+    }
+
+    /**
+     * send 403 when the character has no corporation/alliance to own a new map of that type
+     * @param \Base $f3
+     */
+    protected function errorOwner(\Base $f3) : void {
+        $f3->set('HALT', true);
+        $f3->error(403, sprintf(self::ERROR_MAP_OWNER, $this->getCharacter()?->name));
+    }
+
+    /**
+     * keep exactly one map type key in request data, so the type that is checked is the type that is saved
+     * -> MapModel::setData() reads both 'type' and 'typeId', the last one wins
+     * @param array<string, mixed> $requestData
+     * @return array<string, mixed>
+     */
+    protected static function normalizeRequestType(array $requestData) : array {
+        $typeId = self::getRequestTypeId($requestData);
+        unset($requestData['type'], $requestData['typeId']);
+        if($typeId){
+            $requestData['typeId'] = $typeId;
+        }
+        return $requestData;
+    }
+
+    /**
+     * get map type id from request data ('typeId' from form, or 'type' => ['id' => …])
+     * @param array<string, mixed> $requestData
+     * @return int
+     */
+    protected static function getRequestTypeId(array $requestData) : int {
+        if(isset($requestData['type']['id'])){
+            return (int)$requestData['type']['id'];
+        }
+        return is_array($requestData['typeId'] ?? null) ? 0 : (int)($requestData['typeId'] ?? 0);
     }
 }

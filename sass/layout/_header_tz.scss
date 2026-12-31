@@ -1,3 +1,5 @@
+@use "../bootstrap/mixins";
+@use "../colors";
 // TZ activity strip (map header) =====================================================================================
 // -> shows which timezone (region) is most active right now (global, UTC based)
 
@@ -12,28 +14,28 @@
   height: 22px;
   padding: 0 10px;
   // blend the row into its neighbours: header color (top) -> page background (bottom)
-  background: linear-gradient(to bottom, $gray-darker 0%, $bg-color 100%);
+  background: linear-gradient(to bottom, colors.$gray-darker 0%, colors.$bg-color 100%);
 
   .pf-head-tz-toggle {
     flex: 0 0 auto;
-    color: $gray-light;
+    color: colors.$gray-light;
     cursor: pointer;
     font-size: 12px;
     line-height: 1;
     opacity: 0.55; // OFF state: dim (population weight disabled)
     padding: 3px 4px;
     border-radius: 3px;
-    @include transition(color 0.15s ease-out, opacity 0.15s ease-out, background-color 0.15s ease-out);
+    @include mixins.transition(color 0.15s ease-out, opacity 0.15s ease-out, background-color 0.15s ease-out);
 
     &:hover {
-      color: $teal-lightest;
+      color: colors.$teal-lightest;
       opacity: 1;
     }
 
     &.active {
-      color: $green-light; // ON state: enabled
+      color: colors.$green-light; // ON state: enabled
       opacity: 1;
-      background-color: rgba($green-light, 0.15); // filled pill for clear ON/OFF difference
+      background-color: rgba(colors.$green-light, 0.15); // filled pill for clear ON/OFF difference
     }
   }
 
@@ -45,12 +47,12 @@
 
     display: flex;
     overflow: hidden;
-    border: 1px solid $gray;
+    border: 1px solid colors.$gray;
     border-radius: 3px;
 
     font-size: 10px;
     font-weight: bold;
-    @include transition(filter 0.6s ease); // smooth "server intensity" change
+    @include mixins.transition(filter 0.6s ease); // smooth "server intensity" change
   }
 
   .pf-head-tz-seg {
@@ -60,11 +62,11 @@
     justify-content: center;
     min-width: 0;
 
-    color: $bg-color; // dark text on bright (colored) segment
+    color: colors.$bg-color; // dark text on bright (colored) segment
     white-space: nowrap;
     overflow: hidden;
     cursor: default;
-    @include transition(flex 0.4s ease, opacity 0.3s ease);
+    @include mixins.transition(flex 0.4s ease, opacity 0.3s ease);
 
     &.top {
       box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.85); // highlight current #1
@@ -78,33 +80,33 @@
   z-index: 1100; // above header
   pointer-events: none;
   opacity: 0;
-  @include transition(opacity 0.12s ease);
+  @include mixins.transition(opacity 0.12s ease);
 
   padding: 5px 9px;
-  background: $gray-darkest;
-  border: 1px solid $gray;
+  background: colors.$gray-darkest;
+  border: 1px solid colors.$gray;
   border-radius: 4px;
-  @include box-shadow(0 6px 18px rgba(0, 0, 0, 0.6));
+  @include mixins.box-shadow(0 6px 18px rgba(0, 0, 0, 0.6));
 
   font-size: 11px;
   line-height: 1.5;
-  color: $gray-lighter;
+  color: colors.$gray-lighter;
   white-space: nowrap;
 
   b {
-    color: $white;
+    color: colors.$white;
   }
 
   .pf-tip-on {
-    color: $green-light;
+    color: colors.$green-light;
   }
 
   .pf-tip-off {
-    color: $gray-lighter;
+    color: colors.$gray-lighter;
   }
 
   .pf-tip-code {
-    color: $gray-light;
+    color: colors.$gray-light;
   }
 
   .pf-tip-pct {
@@ -114,7 +116,7 @@
 
   .pf-tip-cnt {
     margin-left: 6px;
-    color: $teal-lightest;
+    color: colors.$teal-lightest;
     font-variant-numeric: tabular-nums;
   }
 }

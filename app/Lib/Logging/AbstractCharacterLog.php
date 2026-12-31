@@ -10,6 +10,7 @@ namespace Exodus4D\Pathfinder\Lib\Logging;
 
 use Exodus4D\Pathfinder\Lib\Config;
 use Exodus4D\Pathfinder\Model\Pathfinder\CharacterModel;
+use Monolog\LogRecord;
 
 abstract class AbstractCharacterLog extends AbstractChannelLog {
 
@@ -21,15 +22,16 @@ abstract class AbstractCharacterLog extends AbstractChannelLog {
     /**
      * AbstractCharacterLog constructor.
      * @param string $action
-     * @param array $objectData
+     * @param array<string, mixed> $objectData
      */
     public function __construct(string $action, array $objectData){
         parent::__construct($action, $objectData);
 
         // add log processor -> remove $channelData from log
-        $processorAddThumbData = function($record){
-            $record['extra']['thumb']['url'] = $this->getThumbUrl();
-            return $record;
+        $processorAddThumbData = function(LogRecord $record): LogRecord{
+            $extra = $record->extra;
+            $extra['thumb']['url'] = $this->getThumbUrl();
+            return $record->with(extra: $extra);
         };
 
         // init processorConfig. IMPORTANT: first processor gets executed at the end!
@@ -54,8 +56,9 @@ abstract class AbstractCharacterLog extends AbstractChannelLog {
     }
 
     /**
-     * @return array
+     * @return array<string, mixed>
      */
+    #[\Override]
     public function getData() : array{
         $data = parent::getData();
 

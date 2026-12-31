@@ -11,6 +11,7 @@ namespace Exodus4D\Pathfinder\Controller\Api;
 use Exodus4D\Pathfinder\Lib\Config;
 use Exodus4D\Pathfinder\Lib\Metrics;
 use Exodus4D\Pathfinder\Controller;
+use Exodus4D\Pathfinder\Exception;
 use Exodus4D\Pathfinder\Data\File\FileHandler;
 use Exodus4D\Pathfinder\Model\AbstractModel;
 use Exodus4D\Pathfinder\Model\Pathfinder;
@@ -51,7 +52,7 @@ class Map extends Controller\AccessController {
      * @param \Base $f3
      * @throws \Exception
      */
-    public function initData(\Base $f3){
+    public function initData(\Base $f3): void{
         $validInitData = true;
         $ttl = 60 * 60;
 
@@ -88,7 +89,7 @@ class Map extends Controller\AccessController {
                     'label' => $rowData->label,
                     'class' => $rowData->class,
                     'classTab' => $rowData->classTab,
-                    'defaultConfig' => $mapsDefaultConfig[$rowData->name]
+                    'defaultConfig' => $mapsDefaultConfig[$rowData->name] ?? null
                 ];
                 $mapTypeData[$rowData->name] = $data;
             }
@@ -228,13 +229,13 @@ class Map extends Controller\AccessController {
 
             // get available wormhole types ---------------------------------------------------------------------------
             /**
-             * @var $groupUniverseModel Universe\GroupModel
+             * @var Universe\GroupModel $groupUniverseModel
              */
             $groupUniverseModel = Universe\AbstractUniverseModel::getNew('GroupModel');
             $groupUniverseModel->getById(Config::ESI_GROUP_WORMHOLE_ID);
             $wormholesData = [];
             /**
-             * @var $typeModel Universe\TypeModel
+             * @var Universe\TypeModel $typeModel
              */
             foreach($types = $groupUniverseModel->getTypes(false) as $typeModel){
                 if(
@@ -251,7 +252,7 @@ class Map extends Controller\AccessController {
 
             // universe category data ---------------------------------------------------------------------------------
             /**
-             * @var $categoryUniverseModel Universe\CategoryModel
+             * @var Universe\CategoryModel $categoryUniverseModel
              */
             $categoryUniverseModel = Universe\AbstractUniverseModel::getNew('CategoryModel');
             $return->universeCategories = [
@@ -261,9 +262,7 @@ class Map extends Controller\AccessController {
                     ($categoryUniverseModel->getById(Config::ESI_CATEGORY_STRUCTURE_ID) && $categoryUniverseModel->valid()) ? $categoryUniverseModel->getData() : null,
             ];
 
-            $validInitData = $validInitData ? !count(array_filter($return->universeCategories, function($v){
-                return empty(array_filter((array)$v->groups));
-            })) : $validInitData;
+            $validInitData = $validInitData ? !count(array_filter($return->universeCategories, fn($v) => empty(array_filter((array)$v->groups)))) : $validInitData;
 
             // response should not be cached if invalid -> e.g. missing static data
             if($validInitData){
@@ -293,8 +292,9 @@ class Map extends Controller\AccessController {
      * @param \Base $f3
      * @throws \Exception
      */
-    public function import(\Base $f3){
+    public function import(\Base $f3): void {
         $importData = (array)$f3->get('POST');
+        $mapDataList = (array)($importData['mapData'] ?? []);
 
         $return = (object) [];
         $return->error = [];
@@ -302,25 +302,45 @@ class Map extends Controller\AccessController {
 
         if(
             isset($importData['typeId']) &&
-            count($importData['mapData']) > 0
+            count($mapDataList) > 0
         ){
             $activeCharacter = $this->getCharacter();
 
-            /**
-             * @var $map Pathfinder\MapModel
-             */
-            $map = Pathfinder\AbstractPathfinderModel::getNew('MapModel');
+            if(!$activeCharacter){
+                return;
+            }
 
             /**
-             * @var $mapType Pathfinder\MapTypeModel
+             * @var Pathfinder\MapTypeModel $mapType
              */
             $mapType = Pathfinder\AbstractPathfinderModel::getNew('MapTypeModel');
             $mapType->getById((int)$importData['typeId']);
 
-            if( !$mapType->dry() ){
+            if( !$mapType->dry() && !$activeCharacter->getMapOwner((int)$mapType->_id) ){
+                // corp/alliance map -> character's corp/alliance gets access -> it must exist
+                $missingOwnerError = (object) [];
+                $missingOwnerError->type = 'error';
+                $missingOwnerError->text = 'You need a ' . $mapType->name . ' to import maps of this type';
+                $return->error[] = $missingOwnerError;
+            }elseif( !$mapType->dry() && !$activeCharacter->hasMapRight($mapType->_id, 'map_import') ){
+                $missingRightError = (object) [];
+                $missingRightError->type = 'error';
+                $missingRightError->text = 'You do not have the right to import maps of this type';
+                $return->error[] = $missingRightError;
+            }elseif( !$mapType->dry() ){
                 $defaultConfig = Config::getMapsDefaultConfig($mapType->name);
+                $freeMapSlots = $activeCharacter->getFreeMapSlots($mapType->name);
 
-                foreach($importData['mapData'] as $mapData){
+                foreach($mapDataList as $mapData){
+                    if($freeMapSlots < 1){
+                        $maxCountError = (object) [];
+                        $maxCountError->type = 'error';
+                        $maxCountError->text = 'Map limit reached: max ' . $defaultConfig['max_count'] . ' ' . $mapType->name . ' maps.'
+                            .' Delete a map first';
+                        $return->error[] = $maxCountError;
+                        break;
+                    }
+
                     if(
                         isset($mapData['config']) &&
                         isset($mapData['data'])
@@ -329,10 +349,10 @@ class Map extends Controller\AccessController {
                         $mapDataData = (array)$mapData['data'];
 
                         /**
-                         * @var $mapScope Pathfinder\MapScopeModel
+                         * @var Pathfinder\MapScopeModel $mapScope
                          */
                         $mapScope = Pathfinder\AbstractPathfinderModel::getNew('MapScopeModel');
-                        $mapScope->getById((int)$mapDataConfig['scope']['id']);
+                        $mapScope->getById((int)(((array)($mapDataConfig['scope'] ?? []))['id'] ?? 0));
 
                         if( !$mapScope->dry() ){
                             if(
@@ -344,61 +364,31 @@ class Map extends Controller\AccessController {
                                 $systemCount = count($mapDataSystems);
                                 if($systemCount <= $defaultConfig['max_systems']){
 
-                                    $map->copyfrom($mapDataConfig, ['name', 'icon', 'position', 'locked', 'rallyUpdated', 'rallyPoke']);
-                                    $map->typeId = $mapType;
-                                    $map->scopeId = $mapScope;
-                                    $map->save($activeCharacter);
-
-                                    // new system IDs will be generated
-                                    // therefore we need to temp store a mapping between IDs
-                                    $tempSystemIdMapping = [];
-
-                                    foreach($mapDataSystems as $systemData){
-                                        if(
-                                            ($oldId = (int)$systemData['id']) &&
-                                            ($systemId = (int)$systemData['systemId'])
-                                        ){
-                                            $system = $map->getNewSystem($systemId);
-                                            $system->copyfrom($systemData, ['alias', 'status', 'locked', 'rallyUpdated', 'rallyPoke', 'position']);
-                                            $system = $map->saveSystem($system, $activeCharacter, $system->posX, $system->posY);
-
-                                            $tempSystemIdMapping[$oldId] = $system->_id;
-                                        }
-                                    }
-
+                                    // new model per map -> no validation errors left over from an earlier map
                                     /**
-                                     * @var $connection Pathfinder\ConnectionModel
+                                     * @var Pathfinder\MapModel $map
                                      */
-                                    $connection = Pathfinder\AbstractPathfinderModel::getNew('ConnectionModel');
-                                    $connection->setActivityLogging(false);
-
-                                    foreach($mapDataConnections as $connectionData){
-                                        // check if source and target IDs match with new system ID
-                                        if(
-                                            ($sourceSystemId = $tempSystemIdMapping[(int)$connectionData['source']]) &&
-                                            ($targetSystemId = $tempSystemIdMapping[(int)$connectionData['target']])
-                                        ){
-                                            $connection->source = $sourceSystemId;
-                                            $connection->target = $targetSystemId;
-                                            $connection->copyfrom($connectionData, ['scope', 'type']);
-                                            $map->saveConnection($connection, $activeCharacter);
-
-                                            $connection->reset();
+                                    $map = Pathfinder\AbstractPathfinderModel::getNew('MapModel');
+                                    // SQL inserts take the DB column default, which older installs created as 0 -> use the MapModel default
+                                    $map->resetFields(['allowUnknownSystems', 'granularK162']);
+                                    try{
+                                        $this->importMap($map, $mapType, $mapScope, $mapDataConfig, $mapDataSystems, $mapDataConnections, $activeCharacter);
+                                    }catch(\Throwable $e){
+                                        $importError = (object) [];
+                                        $importError->type = 'error';
+                                        $importError->text = 'Map not imported: ';
+                                        if($e instanceof Exception\ValidationException){
+                                            $importError->text .= $e->getMessage();
+                                        }else{
+                                            // unexpected error (e.g. TypeError from a bad value) -> log details, keep response generic
+                                            AbstractModel::log('Map import failed: ' . $e->getMessage() . ' in ' . $e->getFile() . ':' . $e->getLine(), 'ERROR');
+                                            $importError->text .= 'map data not valid';
                                         }
+                                        $return->error[] = $importError;
+                                        continue;
                                     }
 
-                                    // map access info should not automatically imported
-                                    if($map->isPrivate()){
-                                        $map->setAccess($activeCharacter);
-                                    }elseif($map->isCorporation()){
-                                        if($corporation = $activeCharacter->getCorporation()){
-                                            $map->setAccess($corporation);
-                                        }
-                                    }elseif($map->isAlliance()){
-                                        if($alliance = $activeCharacter->getAlliance()){
-                                            $map->setAccess($alliance);
-                                        }
-                                    }
+                                    $freeMapSlots--;
 
                                     // broadcast map Access -> and send map Data
                                     $this->broadcastMapAccess($map);
@@ -429,8 +419,6 @@ class Map extends Controller\AccessController {
                         $missingConfigError->text = 'Map data not valid (config || data) missing';
                         $return->error[] = $missingConfigError;
                     }
-
-                    $map->reset();
                 }
             }else{
                 $unknownMapType = (object) [];
@@ -450,18 +438,149 @@ class Map extends Controller\AccessController {
     }
 
     /**
+     * write one imported map (map, systems, connections, access) in a single DB transaction
+     * -> on any error nothing of this map is stored and the error is re-thrown
+     * @param Pathfinder\MapModel $map
+     * @param Pathfinder\MapTypeModel $mapType
+     * @param Pathfinder\MapScopeModel $mapScope
+     * @param array<string, mixed> $mapDataConfig
+     * @param array<mixed> $mapDataSystems
+     * @param array<mixed> $mapDataConnections
+     * @param Pathfinder\CharacterModel $activeCharacter
+     * @throws \Throwable
+     */
+    protected function importMap(
+        Pathfinder\MapModel $map,
+        Pathfinder\MapTypeModel $mapType,
+        Pathfinder\MapScopeModel $mapScope,
+        array $mapDataConfig,
+        array $mapDataSystems,
+        array $mapDataConnections,
+        Pathfinder\CharacterModel $activeCharacter
+    ): void {
+        $db = $this->getF3()->DB->getDB('PF');
+
+        $db->begin();
+
+        // F3 turns PHP warnings/notices into a 500 response that cannot be caught
+        // -> throw them instead, so a bad value in the file rolls back this map
+        set_error_handler(function(int $level, string $text, string $file, int $line): bool {
+            if(!($level & error_reporting())){
+                return false;
+            }
+            throw new \ErrorException($text, 0, $level, $file, $line);
+        });
+
+        try{
+            $map->copyfrom($mapDataConfig, ['name', 'icon', 'position', 'locked', 'rallyUpdated', 'rallyPoke']);
+            $map->typeId = $mapType;
+            $map->scopeId = $mapScope;
+            if(!$map->save($activeCharacter) || $map->dry()){
+                $this->throwImportValidationError('map', $map->getErrors(), 'Map not valid');
+            }
+
+            // new system IDs will be generated
+            // therefore we need to temp store a mapping between IDs
+            $tempSystemIdMapping = [];
+            // systems without systemId (e.g. unknown systems) are not imported
+            $skippedSystemIds = [];
+
+            foreach($mapDataSystems as $systemData){
+                $systemData = (array)$systemData;
+                if(
+                    ($oldId = (int)($systemData['id'] ?? 0)) &&
+                    ($systemId = (int)($systemData['systemId'] ?? 0))
+                ){
+                    $system = $map->getNewSystem($systemId);
+                    $system->copyfrom($systemData, ['alias', 'status', 'locked', 'rallyUpdated', 'rallyPoke', 'position']);
+                    if(!$map->saveSystem($system, $activeCharacter, $system->posX, $system->posY)){
+                        $this->throwImportValidationError('systems', $system->getErrors(), 'System ' . $systemId . ' not valid');
+                    }
+
+                    $tempSystemIdMapping[$oldId] = $system->_id;
+                }elseif($oldId){
+                    $skippedSystemIds[] = $oldId;
+                }
+            }
+
+            /**
+             * @var Pathfinder\ConnectionModel $connection
+             */
+            $connection = Pathfinder\AbstractPathfinderModel::getNew('ConnectionModel');
+            $connection->setActivityLogging(false);
+
+            foreach($mapDataConnections as $connectionData){
+                $connectionData = (array)$connectionData;
+                // source and target must be systems of this file
+                $oldSourceId = (int)($connectionData['source'] ?? 0);
+                $oldTargetId = (int)($connectionData['target'] ?? 0);
+                $sourceSystemId = $tempSystemIdMapping[$oldSourceId] ?? null;
+                $targetSystemId = $tempSystemIdMapping[$oldTargetId] ?? null;
+                if(!$sourceSystemId || !$targetSystemId){
+                    $this->throwImportValidationError('connections', [],
+                        array_intersect([$oldSourceId, $oldTargetId], $skippedSystemIds) ?
+                            'Connection refers to a system without systemId (unknown systems cannot be imported)' :
+                            'Connection refers to a system that is not in the map data'
+                    );
+                }
+
+                $connection->source = $sourceSystemId;
+                $connection->target = $targetSystemId;
+                $connection->copyfrom($connectionData, ['scope', 'type']);
+                if(!$map->saveConnection($connection, $activeCharacter)){
+                    $this->throwImportValidationError('connections', $connection->getErrors(), 'Connection not valid');
+                }
+
+                $connection->reset();
+            }
+
+            // map access info should not automatically imported
+            // -> without access rows nobody could see or delete the map
+            $accessObj = match(true){
+                $map->isPrivate()       => $activeCharacter,
+                $map->isCorporation()   => $activeCharacter->getCorporation(),
+                $map->isAlliance()      => $activeCharacter->getAlliance(),
+                default                 => false // other map types get no access rows
+            };
+            if($accessObj !== false && (!$accessObj || !$map->setAccess($accessObj))){
+                $this->throwImportValidationError('access', [], 'Map access could not be set for this map type');
+            }
+
+            $db->commit();
+        }catch(\Throwable $e){
+            $db->rollback();
+            // activity log rows for this map would point to a map that does not exist
+            if($mapId = $map->_id){
+                Controller\LogController::instance()->removeActivities((int)$mapId);
+            }
+            throw $e;
+        }finally{
+            restore_error_handler();
+        }
+    }
+
+    /**
+     * @param string $field
+     * @param array<mixed> $errors validation errors of a model
+     * @param string $default message if $errors is empty
+     * @throws Exception\ValidationException
+     */
+    protected function throwImportValidationError(string $field, array $errors, string $default): never {
+        $error = reset($errors);
+        throw new Exception\ValidationException(is_object($error) && !empty($error->text) ? $error->text : $default, $field);
+    }
+
+    /**
      * broadcast characters with map access rights to WebSocket server
      * -> if characters with map access found -> broadcast mapData to them
      * @param Pathfinder\MapModel $map
      * @throws \Exception
      */
-    protected function broadcastMapAccess(Pathfinder\MapModel $map){
+    protected function broadcastMapAccess(Pathfinder\MapModel $map): void {
         $mapAccess =  [
             'id' => $map->_id,
             'name' => $map->name,
-            'characterIds' => array_map(function($data){
-                return $data->id;
-            }, $map->getCharactersData())
+            'characterIds' => array_map(fn($data) => $data->id, $map->getCharactersData())
         ];
 
         $this->getF3()->webSocket()->write('mapAccess', $mapAccess);
@@ -476,10 +595,14 @@ class Map extends Controller\AccessController {
      * @param \Base $f3
      * @throws \Exception
      */
-    public function getAccessData(\Base $f3){
+    public function getAccessData(\Base $f3): void {
         $return = (object) [];
 
         $activeCharacter = $this->getCharacter();
+        if(!$activeCharacter){
+            return;
+        }
+
         $characterData = $activeCharacter->getData(true);
         $maps = $activeCharacter->getMaps();
 
@@ -488,12 +611,20 @@ class Map extends Controller\AccessController {
             unset($characterData->corporation->rights);
         }
 
-        // access token
-        $token = bin2hex(random_bytes(16));
+        // HMAC-signed access token bound to the current PHP session
+        $nonce = bin2hex(random_bytes(16));
+        $sessionId = session_id();
+        $secret = (string)getenv('WS_TOKEN_SECRET');
+        // fail closed: never issue tokens signed with an empty/short (forgeable) secret. Same rule as websocket/cmd.php
+        if(strlen($secret) < 32 || !ctype_xdigit($secret)){
+            throw new \Exception('WS_TOKEN_SECRET must be at least 32 hex characters. Generate with: openssl rand -hex 32');
+        }
+        $token = $nonce . '.' . hash_hmac('sha256', $nonce . ':' . $activeCharacter->_id . ':' . $sessionId, $secret);
 
         $return->data = [
             'id'            => $activeCharacter->_id,
             'token'         => $token, // character access
+            'sessionId'     => $sessionId,
             'characterData' => $characterData,
             'mapData'       => []
         ];
@@ -514,8 +645,10 @@ class Map extends Controller\AccessController {
         $f3->webSocket()
             ->write('mapConnectionAccess', $return->data)
             ->then(
-                function($payload) use (&$status) {
-                    $status = (string)$payload['load'];
+                function($payload) use (&$status): void {
+                    if(($payload['task'] ?? null) != 'error'){
+                        $status = (string)$payload['load'];
+                    }
                 });
 
         $return->status = $status;
@@ -526,10 +659,10 @@ class Map extends Controller\AccessController {
     /**
      * update maps with $mapsData where $character has access to
      * @param Pathfinder\CharacterModel $character
-     * @param array $mapsData
+     * @param array<string, mixed> $mapsData
      * @return \stdClass
      */
-    protected function updateMapsData(Pathfinder\CharacterModel $character, array $mapsData) : \stdClass {
+    protected function updateMapsData(Pathfinder\CharacterModel $character,  $mapsData) : \stdClass {
         $return = (object) [];
         $return->error = [];
         $return->mapData = [];
@@ -623,19 +756,23 @@ class Map extends Controller\AccessController {
      * @param \Base $f3
      * @throws \Exception
      */
-    public function updateData(\Base $f3){
+    public function updateData(\Base $f3): void{
         $postData = (array)$f3->get('POST');
-        $mapsData = (array)$postData['mapData'];
-        $userDataRequired = (bool)$postData['getUserData'];
+        $mapsData = (array)($postData['mapData'] ?? []);
+        $userDataRequired = (bool)($postData['getUserData'] ?? false);
 
         $activeCharacter = $this->getCharacter();
+        if(!$activeCharacter){
+            echo json_encode([]);
+            return;
+        }
 
         $return = $this->updateMapsData($activeCharacter, $mapsData);
 
         // if userData is requested -> add it as well
         // -> Only first trigger call should request this data!
-        if($userDataRequired) {
-            $return->userData = $activeCharacter->getUser()->getData();
+        if($userDataRequired && ($user = $activeCharacter->getUser())) {
+            $return->userData = $user->getData();
         }
 
         echo json_encode($return);
@@ -647,17 +784,21 @@ class Map extends Controller\AccessController {
      * @param \Base $f3
      * @throws \Exception
      */
-    public function updateUnloadData(\Base $f3){
+    public function updateUnloadData(\Base $f3): void{
         $postData = (array)$f3->get('POST');
 
-        if(!empty($mapsData = (string)$postData['mapData'])){
+        if(!empty($mapsData = (string)($postData['mapData'] ?? ''))){
             $mapsData = (array)json_decode($mapsData, true);
             if(($jsonError = json_last_error()) === JSON_ERROR_NONE){
-                $activeCharacter = $this->getCharacter();
-
-                $this->updateMapsData($activeCharacter, $mapsData);
+                if($activeCharacter = $this->getCharacter()){
+                    $this->updateMapsData($activeCharacter, $mapsData);
+                }
             }
         }
+
+        // sent by navigator.sendBeacon() -> no "X-Requested-With" header, so F3 treats it as a page request
+        // -> do not render the index view
+        $this->setTemplate('');
     }
 
     /**
@@ -666,14 +807,19 @@ class Map extends Controller\AccessController {
      * @param \Base $f3
      * @throws \Exception
      */
-    public function updateUserData(\Base $f3){
+    public function updateUserData(\Base $f3): void{
         $postData = (array)$f3->get('POST');
-        $mapIds = (array)$postData['mapIds'];
-        $getMapUserData = (bool)$postData['getMapUserData'];
-        $mapTracking = (bool)$postData['mapTracking'];
-        $systemData = (array)$postData['systemData'];
-        $newSystemPositions = (array)$postData['newSystemPositions'];
+        $mapIds = (array)($postData['mapIds'] ?? []);
+        $getMapUserData = (bool)($postData['getMapUserData'] ?? false);
+        $mapTracking = (bool)($postData['mapTracking'] ?? false);
+        $systemData = (array)($postData['systemData'] ?? []);
+        $newSystemPositions = (array)($postData['newSystemPositions'] ?? []);
         $activeCharacter = $this->getCharacter();
+
+        if(!$activeCharacter){
+            echo json_encode(['error' => 'No active character']);
+            return;
+        }
 
         $return = (object)[];
 
@@ -715,7 +861,7 @@ class Map extends Controller\AccessController {
 
                 // systemData -----------------------------------------------------------------------------------------
                 if(
-                    $mapId === (int)$systemData['mapId'] &&
+                    $mapId === (int)($systemData['mapId'] ?? 0) &&
                     !is_null($system = $map->getSystemById((int)$systemData['id']))
                 ){
                     // data for currently selected system
@@ -729,7 +875,9 @@ class Map extends Controller\AccessController {
 
         // get current user data -> this should not be cached because each user has different personal data
         // even if they have multiple characters using the same map!
-        $return->userData = $activeCharacter->getUser()->getData();
+        if($user = $activeCharacter->getUser()){
+            $return->userData = $user->getData();
+        }
 
         // add error (if exists)
         $return->error = [];
@@ -741,11 +889,11 @@ class Map extends Controller\AccessController {
      * update map connections/systems based on $character´s location logs
      * @param Pathfinder\MapModel $map
      * @param Pathfinder\CharacterModel $character
-     * @param array $newSystemPositions
+     * @param array<string, mixed> $newSystemPositions
      * @return Pathfinder\MapModel
      * @throws \Exception
      */
-    protected function updateMapByCharacter(Pathfinder\MapModel $map, Pathfinder\CharacterModel $character, array $newSystemPositions = []) : Pathfinder\MapModel {
+    protected function updateMapByCharacter(Pathfinder\MapModel $map, Pathfinder\CharacterModel $character,  $newSystemPositions = []) : Pathfinder\MapModel {
         // map changed. update cache (system/connection) changed
         $mapDataChanged = false;
 
@@ -762,8 +910,8 @@ class Map extends Controller\AccessController {
             $sourceSystemId = (int)$sourceLog->systemId;
 
             if($sourceSystemId){
-                $defaultPositions = (array)$newSystemPositions['defaults'];
-                $currentPosition = (array)$newSystemPositions['location'];
+                $defaultPositions = (array)($newSystemPositions['defaults'] ?? []);
+                $currentPosition = (array)($newSystemPositions['location'] ?? []);
 
                 $sourceSystem = null;
                 $targetSystem = null;
@@ -863,7 +1011,9 @@ class Map extends Controller\AccessController {
                                 $addConnection = true;
                             }elseif(
                                 !$sourceSystem->isWormhole() &&
-                                !$targetSystem->isWormhole()
+                                !$targetSystem->isWormhole() &&
+                                $sourceSystem->systemId !== null &&
+                                $targetSystem->systemId !== null
                             ){
                                 // check distance between systems (in jumps)
                                 // -> if > 1 it is !very likely! a wormhole
@@ -940,7 +1090,7 @@ class Map extends Controller\AccessController {
                         $sourceSystem &&
                         !$sourceExists
                     ){
-                        $sourceSystem = $map->saveSystem($sourceSystem, $character, $systemPosX, $systemPosY);
+                        $sourceSystem = $map->saveSystem($sourceSystem, $character, $systemPosX, $systemPosY, true);
                         // get updated maps object
                         if($sourceSystem){
                             $map = $sourceSystem->mapId;
@@ -986,7 +1136,7 @@ class Map extends Controller\AccessController {
                         $targetSystem &&
                         !$targetExists
                     ){
-                        $targetSystem = $map->saveSystem($targetSystem, $character, $systemPosX, $systemPosY);
+                        $targetSystem = $map->saveSystem($targetSystem, $character, $systemPosX, $systemPosY, true);
                         // get updated maps object
                         if($targetSystem){
                             $map = $targetSystem->mapId;
@@ -1010,30 +1160,46 @@ class Map extends Controller\AccessController {
                             !$connection
                         ){
                             // .. do not add connection if character got "podded" -------------------------------------
-                            if(
-                                $targetLog->shipTypeId == 670 &&
-                                $character->cloneLocationId
-                            ){
-                                // .. current character location must be clone location
-                                if(
-                                    (
-                                        'station' == $character->cloneLocationType &&
-                                        $character->cloneLocationId == $targetLog->stationId
-                                    ) || (
-                                        'structure' == $character->cloneLocationType &&
-                                        $character->cloneLocationId == $targetLog->structureId
-                                    )
-                                ){
-                                    // .. now we need to check jump distance between systems
-                                    // -> if > 1 it is !very likely! podded jump
-                                    if(empty($route)){
-                                        $route = (new Controller\Api\Rest\Route())->searchRoute($sourceSystem->systemId, $targetSystem->systemId, 1);
-                                    }
+                            if($targetLog->shipTypeId == 670){
+                                // refresh clone data from ESI — login-time data may be stale
+                                $character->updateCloneData();
 
-                                    if(!$route['routePossible']){
-                                        Metrics::counter('pf_tracking_blocked_total', ['reason' => 'podded']);
-                                        $addConnection = false;
+                                if($character->cloneLocationId){
+                                    if(
+                                        (
+                                            'station' == $character->cloneLocationType &&
+                                            $character->cloneLocationId == $targetLog->stationId
+                                        ) || (
+                                            'structure' == $character->cloneLocationType &&
+                                            $character->cloneLocationId == $targetLog->structureId
+                                        )
+                                    ){
+                                        if(empty($route) && $sourceSystem->systemId !== null && $targetSystem->systemId !== null){
+                                            $route = (new Controller\Api\Rest\Route())->searchRoute($sourceSystem->systemId, $targetSystem->systemId, 1);
+                                        }
+
+                                        if(!empty($route) && !$route['routePossible']){
+                                            Metrics::counter('pf_tracking_blocked_total', ['reason' => 'podded']);
+                                            $addConnection = false;
+                                        }
                                     }
+                                }
+                            }
+
+                            // .. do not add connection to/from trade hub systems (cannot spawn wormholes) ---------------
+                            // Jita, Amarr, Dodixie, Rens, Hek
+                            $tradeHubSystems = [30000142, 30002187, 30002659, 30002510, 30002053];
+                            if(
+                                in_array($targetSystemId, $tradeHubSystems) ||
+                                in_array($sourceSystemId, $tradeHubSystems)
+                            ){
+                                if(empty($route) && $sourceSystem->systemId !== null && $targetSystem->systemId !== null){
+                                    $route = (new Controller\Api\Rest\Route())->searchRoute($sourceSystem->systemId, $targetSystem->systemId, 1);
+                                }
+
+                                if(!empty($route) && !$route['routePossible']){
+                                    Metrics::counter('pf_tracking_blocked_total', ['reason' => 'trade_hub']);
+                                    $addConnection = false;
                                 }
                             }
 
@@ -1049,7 +1215,7 @@ class Map extends Controller\AccessController {
                                     Metrics::counter('pf_tracking_jump_total', ['result' => 'save_failed']);
                                 }
                             }else{
-                                // 위 blocked 사유(scope/route_reachable/jita/abyss/placement/podded)로 미생성
+                                // 위 blocked 사유(scope/route_reachable/jita/abyss/placement/podded/trade_hub)로 미생성
                                 Metrics::counter('pf_tracking_jump_total', ['result' => 'not_added']);
                             }
                         }elseif($connection){
@@ -1249,18 +1415,18 @@ class Map extends Controller\AccessController {
      * @param \Base $f3
      * @throws \Exception
      */
-    public function getConnectionData(\Base $f3){
+    public function getConnectionData(\Base $f3): void{
         $postData = (array)$f3->get('POST');
 
-        $addData = (array)$postData['addData'];
-        $filterData = (array)$postData['filterData'];
+        $addData = (array)($postData['addData'] ?? []);
+        $filterData = (array)($postData['filterData'] ?? []);
         $connectionData = [];
 
-        if($mapId = (int)$postData['mapId']){
+        if($mapId = (int)($postData['mapId'] ?? 0)){
             $activeCharacter = $this->getCharacter();
 
             /**
-             * @var $map Pathfinder\MapModel
+             * @var Pathfinder\MapModel $map
              */
             $map = Pathfinder\AbstractPathfinderModel::getNew('MapModel');
             $map->getById($mapId);
@@ -1268,8 +1434,8 @@ class Map extends Controller\AccessController {
             if($map->hasAccess($activeCharacter)){
                 // get specific connections by id
                 $connectionIds = null;
-                if(is_array($postData['connectionIds'])){
-                    $connectionIds = array_map('intval', $postData['connectionIds']);
+                if(is_array($postData['connectionIds'] ?? null)){
+                    $connectionIds = array_map(intval(...), $postData['connectionIds']);
                 }
 
                 $connections = $map->getConnections($connectionIds, 'wh');
@@ -1300,23 +1466,23 @@ class Map extends Controller\AccessController {
      * @param \Base $f3
      * @throws \Exception
      */
-    public function getLogData(\Base $f3){
+    public function getLogData(\Base $f3): void{
         $postData = (array)$f3->get('POST');
         $return = (object) [];
         $return->data = [];
 
         // validate query parameters
         $return->query = [
-            'mapId'     => (int) $postData['mapId'],
-            'offset'    => FileHandler::validateOffset( (int)$postData['offset'] ),
-            'limit'     => FileHandler::validateLimit( (int)$postData['limit'] )
+            'mapId'     => (int)($postData['mapId'] ?? 0),
+            'offset'    => FileHandler::validateOffset( (int)($postData['offset'] ?? 0) ),
+            'limit'     => FileHandler::validateLimit( (int)($postData['limit'] ?? 0) )
         ];
 
-        if($mapId = (int)$postData['mapId']){
+        if($mapId = (int)($postData['mapId'] ?? 0)){
             $activeCharacter = $this->getCharacter();
 
             /**
-             * @var $map Pathfinder\MapModel
+             * @var Pathfinder\MapModel $map
              */
             $map = Pathfinder\AbstractPathfinderModel::getNew('MapModel');
             $map->getById($mapId);
