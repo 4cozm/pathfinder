@@ -11,8 +11,9 @@ define([
     'app/counter',
     'app/map/map',
     'app/map/util',
-    'app/ui/form_element'
-], ($, Init, Util, BaseModule, bootbox, Counter, Map, MapUtil, FormElement) => {
+    'app/ui/form_element',
+    'conf/signature_type_ko'
+], ($, Init, Util, BaseModule, bootbox, Counter, Map, MapUtil, FormElement, SignatureTypeKo) => {
     'use strict';
 
     let SystemSignatureModule = class SystemSignatureModule extends BaseModule {
@@ -85,6 +86,31 @@ define([
         }
 
         /**
+         * switch for the language (EN/KO) of signature group/type names
+         * @returns {HTMLLabelElement}
+         */
+        newLanguageSwitchElement(){
+            let switchEl = Object.assign(document.createElement('label'), {
+                className: this._config.languageSwitchClass,
+                title: 'Language of signature names'
+            });
+
+            let inputEl = Object.assign(document.createElement('input'), {
+                type: 'checkbox',
+                checked: SystemSignatureModule.language === 'ko'
+            });
+            inputEl.setAttribute('role', 'switch');
+            inputEl.setAttribute('aria-label', 'Korean signature names');
+            inputEl.addEventListener('change', () => SystemSignatureModule.setLanguage(inputEl.checked ? 'ko' : 'en'));
+
+            let newTextElement = text => Object.assign(document.createElement('span'), {textContent: text});
+
+            switchEl.append(inputEl, newTextElement('EN'), document.createElement('i'), newTextElement('KO'));
+
+            return switchEl;
+        }
+
+        /**
          * module header
          * @returns {HTMLDivElement}
          */
@@ -124,6 +150,8 @@ define([
             this.drawSignatureTable();
 
             this.setModuleObserver();
+
+            SystemSignatureModule.initLanguage();
 
             return this.moduleElement;
         }
@@ -261,7 +289,7 @@ define([
                                         title: 'filter groups',
                                         value: selectedValues,
                                         prepend: prependOptions,
-                                        source: sourceOptions,
+                                        source: () => SystemSignatureModule.getSignatureGroupLabels(),
                                         inputclass: module._config.editableUnknownInputClass,
                                         display: function(value, sourceData){
                                             // update filter button label
@@ -545,7 +573,9 @@ define([
                 ]
             });
 
-            tableApi.buttons('moduleTools', null).container().appendTo(module.moduleElement.querySelector('.' + module._config.headClassName));
+            let toolsContainer = tableApi.buttons('moduleTools', null).container();
+            toolsContainer.prepend(module.newLanguageSwitchElement());
+            toolsContainer.appendTo(module.moduleElement.querySelector('.' + module._config.headClassName));
 
             // lock table until module is fully rendered
             $(module.moduleElement).data('lockPromise', tableApi.newProcess('lock'));
@@ -679,7 +709,7 @@ define([
                         data: 'groupId',
                         render: {
                             sort: module.getGroupLabelById.bind(module),
-                            filter: module.getGroupLabelById.bind(module)
+                            filter: module.getGroupSearchTextById.bind(module)
                         },
                         createdCell: function(cell, cellData, rowData, rowIndex, colIndex){
                             let tableApi = this.api();
@@ -701,7 +731,7 @@ define([
                                 value: cellData,
                                 prepend: [{value: 0, text: ''}],
                                 params: modifyFieldParamsOnSend,
-                                source: module._config.signatureGroupsLabels,
+                                source: () => SystemSignatureModule.getSignatureGroupLabels(),
                                 display: function(value, sourceData){
                                     let selected = $.fn.editableutils.itemsByValue(value, sourceData);
                                     if(selected.length && selected[0].value > 0){
@@ -791,12 +821,12 @@ define([
                                     // -> "rowData" param is not current state, values are "on createCell()" state
                                     let rowData = tableApi.row($(cell).parents('tr')).data();
 
-                                    return SystemSignatureModule.getSignatureTypeOptions(
+                                    return SystemSignatureModule.localizeTypeOptions(SystemSignatureModule.getSignatureTypeOptions(
                                         systemData.type.id,
                                         Util.getAreaIdBySecurity(systemData.security),
                                         rowData.groupId,
                                         systemData
-                                    );
+                                    ));
                                 },
                                 display: function(value, sourceData){
                                     let selected = $.fn.editableutils.itemsByValue(value, sourceData);
@@ -1277,7 +1307,8 @@ define([
                     let rowData = signatureRows[i].split(/\t|\s{4}/g);
                     if(rowData.length === 6){
                         // check if sig Type = anomaly or combat site
-                        if(SystemSignatureModule.validSignatureNames.indexOf(rowData[1]) !== -1){
+                        // -> localized EVE clients can mark names with a trailing "*"
+                        if(SystemSignatureModule.validSignatureNames.includes(rowData[1].replace(/\*\s*$/, '').trim())){
 
                             let sigGroup = $.trim(rowData[2]).toLowerCase();
                             let sigDescription = $.trim(rowData[3]);
@@ -1296,8 +1327,6 @@ define([
                             // wormhole type cant be extracted from signature string -> skip function call
                             if(sigGroupId !== 5){
                                 // try to get "typeId" from description string
-                                let sigDescriptionLowerCase = sigDescription.toLowerCase();
-
                                 let typeOptions = SystemSignatureModule.getSignatureTypeOptions(
                                     this._systemData.type.id,
                                     Util.getAreaIdBySecurity(this._systemData.security),
@@ -1305,12 +1334,7 @@ define([
                                     this._systemData
                                 );
 
-                                for(let [key, name] of Object.entries(Util.flattenXEditableSelectArray(typeOptions))){
-                                    if(name.toLowerCase() === sigDescriptionLowerCase){
-                                        typeId = parseInt(key);
-                                        break;
-                                    }
-                                }
+                                typeId = SystemSignatureModule.getTypeIdByName(typeOptions, sigDescription);
 
                                 // set signature name as "description" if signature matching failed
                                 sigDescription = (typeId === 0) ? sigDescription : '';
@@ -1557,6 +1581,19 @@ define([
         getGroupLabelById(groupId){
             let options = this._config.signatureGroupsLabels.filter(option => option.value === groupId);
             return options.length ? options[0].text : '';
+        }
+
+        /**
+         * get searchable text by groupId
+         * -> includes labels for all languages, search does not depend on the selected language
+         * @param groupId
+         * @returns {string}
+         */
+        getGroupSearchTextById(groupId){
+            return [this._config.signatureGroupsLabels, this._config.signatureGroupsLabelsKo]
+                .map(options => (options.find(option => option.value === groupId) || {}).text)
+                .filter(Boolean)
+                .join(' ');
         }
 
         /**
@@ -2325,6 +2362,8 @@ define([
                     }
                 });
 
+                signatureReaderDialog.find('.modal-header .modal-title').append(this.newLanguageSwitchElement());
+
                 signatureReaderDialog.on('show.bs.modal', e => {
                     let infoTableApi = this.drawSignatureTableInfo(e.target);
                     // init 'infoTable' with existing signature rows
@@ -2769,6 +2808,105 @@ define([
         }
 
         /**
+         * load language from local store (once)
+         */
+        static initLanguage(){
+            if(!SystemSignatureModule.languagePromise){
+                SystemSignatureModule.languagePromise = Util.getLocalStore('default').getItem('signatureLanguage').then(language => {
+                    if(language === 'ko'){
+                        SystemSignatureModule.applyLanguage(language);
+                    }
+                });
+            }
+        }
+
+        /**
+         * change language and store it (per browser)
+         * @param language
+         */
+        static setLanguage(language){
+            SystemSignatureModule.applyLanguage(language);
+            Util.getLocalStore('default').setItem('signatureLanguage', language);
+        }
+
+        /**
+         * change language for signature group/type names
+         * -> updates all existing switches and signature tables. Signature data does not change
+         * @param language
+         */
+        static applyLanguage(language){
+            SystemSignatureModule.language = language;
+
+            let config = SystemSignatureModule.defaultConfig;
+            $('.' + config.languageSwitchClass + ' input').prop('checked', language === 'ko');
+
+            $($.fn.dataTable.tables()).filter('.' + config.sigTableClass).each((i, tableEl) => {
+                $(tableEl).DataTable().cells(null, ['group:name', 'type:name']).nodes().to$().each((i, cell) => {
+                    let editable = $(cell).data('editable');
+                    if(editable){
+                        // same value -> just renders the label again
+                        editable.setValue(editable.value);
+                    }
+                });
+            });
+        }
+
+        /**
+         * get signature group options for current language
+         * @returns {Array}
+         */
+        static getSignatureGroupLabels(){
+            let config = SystemSignatureModule.defaultConfig;
+            return SystemSignatureModule.language === 'ko' ? config.signatureGroupsLabelsKo : config.signatureGroupsLabels;
+        }
+
+        /**
+         * translate signature type options into current language
+         * -> only "text" changes. "value" (typeId) depends on the order of the English names!
+         * @param options
+         * @returns {Array}
+         */
+        static localizeTypeOptions(options){
+            if(SystemSignatureModule.language !== 'ko' || options.some(option => option.children)){
+                // wormhole names (grouped options) are identical for all languages
+                return options;
+            }
+
+            let getText = option => (SignatureTypeKo[option.text] || [option.text])[0];
+            let texts = options.map(getText);
+
+            return options.map((option, i) => {
+                let isUnique = texts.indexOf(texts[i]) === texts.lastIndexOf(texts[i]);
+                return Object.assign({}, option, {
+                    // e.g. 'Core Stronghold' and 'Core Bastion' have the same Korean name
+                    text: isUnique ? texts[i] : `${texts[i]} (${option.text})`
+                });
+            }).sortBy('text');
+        }
+
+        /**
+         * search typeId by (English or Korean) signature name
+         * @param options
+         * @param name
+         * @returns {number} 0 if there is no distinct match
+         */
+        static getTypeIdByName(options, name){
+            // whitespaces are not consistent within official Korean names
+            let normalize = text => text.replace(/\*\s*$/, '').replace(/\s+/g, '').toLowerCase();
+            name = normalize(name);
+
+            if(!name){
+                return 0;
+            }
+
+            let typeIds = Object.entries(Util.flattenXEditableSelectArray(options))
+                .filter(([typeId, text]) => [text, ...(SignatureTypeKo[text] || [])].some(text => normalize(text) === name))
+                .map(([typeId]) => parseInt(typeId));
+
+            return typeIds.length === 1 ? typeIds[0] : 0;
+        }
+
+        /**
          * get all signature types that can exist for a system (jQuery obj)
          * @param systemElement
          * @param groupId
@@ -3121,8 +3259,12 @@ define([
         '宇宙の特異点',                                                           // ja: "Cosmic Anomaly"
         '宇宙のシグネチャ',                                                        // ja: "Cosmic Signature"
         '异常空间',                                                                 // zh: "Cosmic Anomaly"
-        '空间信号'                                                                  // zh: "Cosmic Signature"
+        '空间信号',                                                                 // zh: "Cosmic Signature"
+        '코즈믹 어노말리',                                                         // ko: "Cosmic Anomaly"
+        '코즈믹 시그니처'                                                          // ko: "Cosmic Signature"
     ];
+
+    SystemSignatureModule.language = 'en';                                      // language for signature names ('en'|'ko')
 
     SystemSignatureModule.emptySignatureData = {
         id: 0,
@@ -3221,7 +3363,10 @@ define([
         editableUnknownInputClass: 'pf-editable-unknown',                       // class for input fields (e.g. checkboxes) with "unknown" status
 
         signatureGroupsLabels: Util.getSignatureGroupOptions('label'),
+        signatureGroupsLabelsKo: Util.getSignatureGroupOptions('labelKo'),
         signatureGroupsNames: Util.getSignatureGroupOptions('name'),
+
+        languageSwitchClass: 'pf-sig-language-switch',                          // class for language (EN/KO) switch
 
         // signature reader dialog
         sigReaderDialogClass: 'pf-sig-reader-dialog',                           // class for "signature reader" dialog

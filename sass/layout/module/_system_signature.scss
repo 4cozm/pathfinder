@@ -1,3 +1,66 @@
+// language (EN/KO) switch for signature names (module head + "signature reader" dialog)
+.pf-sig-language-switch {
+  display: inline-flex;
+  align-items: center;
+  margin: 0 8px 0 0;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: normal;
+  cursor: pointer;
+
+  span {
+    color: $gray-light;
+  }
+
+  // visually hidden, still focusable
+  input {
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+
+    ~ i {
+      position: relative;
+      width: 24px;
+      height: 12px;
+      margin: 0 5px;
+      border-radius: 6px;
+      background-color: $gray-light;
+
+      &:after {
+        content: '';
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background-color: $gray-darker;
+        @include transition(transform 0.15s ease-out);
+      }
+    }
+
+    &:focus ~ i {
+      box-shadow: 0 0 0 1px $orange;
+    }
+
+    &:checked ~ i:after {
+      transform: translateX(12px);
+    }
+
+    // active language
+    &:not(:checked) ~ span:first-of-type, &:checked ~ span:last-of-type {
+      color: $orange;
+    }
+  }
+
+  .modal-title & {
+    float: right;
+    margin: 2px 15px 0 0;
+  }
+}
+
 .pf-system-signature-module {
 
   .progress-label-right {
@@ -11,7 +74,7 @@
   .pf-system-progress-scanned {
     display: inline-block;
     margin-left: 20px;
-    width: calc(100% - 230px);
+    width: calc(100% - 315px); // space for headline, language switch and icons
 
     .progress {
       margin-bottom: 3px; // overwrite default

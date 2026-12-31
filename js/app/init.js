@@ -523,32 +523,39 @@ define([], () => {
         // signature groups
         signatureGroups: {
             1: {
-                name: '(combat site|kampfgebiet|site de combat|Боевой район|战斗地点)',
-                label: 'Combat'
+                name: '(combat site|kampfgebiet|site de combat|Боевой район|战斗地点|전투 사이트)',
+                label: 'Combat',
+                labelKo: '전투'
             },
             2: {
-                name: '(relic site|reliktgebiet|site de reliques|Археологический район|遗迹地点)',
-                label: 'Relic'
+                name: '(relic site|reliktgebiet|site de reliques|Археологический район|遗迹地点|유물 사이트)',
+                label: 'Relic',
+                labelKo: '유물'
             },
             3: {
-                name: '(data site|datengebiet|site de données|Информационный район|数据地点)',
-                label: 'Data'
+                name: '(data site|datengebiet|site de données|Информационный район|数据地点|데이터 사이트)',
+                label: 'Data',
+                labelKo: '데이터'
             },
             4: {
-                name: '(gas site|gasgebiet|site de collecte de gaz|Газовый район|气云地点)',
-                label: 'Gas'
+                name: '(gas site|gasgebiet|site de collecte de gaz|Газовый район|气云地点|가스 사이트)',
+                label: 'Gas',
+                labelKo: '가스'
             },
             5: {
-                name: '(wormhole|wurmloch|trou de ver|Червоточина|虫洞)',
-                label: 'Wormhole'
+                name: '(wormhole|wurmloch|trou de ver|Червоточина|虫洞|웜홀)',
+                label: 'Wormhole',
+                labelKo: '웜홀'
             },
             6: {
-                name: '(ore site|mineraliengebiet|site de minerai|Астероидный район|矿石地点)',
-                label: 'Ore'
+                name: '(ore site|mineraliengebiet|site de minerai|Астероидный район|矿石地点|채광 사이트)',
+                label: 'Ore',
+                labelKo: '채광'
             },
             7: {
-                name: '(ghost|Призрачный)',
-                label: 'Ghost'
+                name: '(ghost|Призрачный|유령 사이트)',
+                label: 'Ghost',
+                labelKo: '유령'
             }
         },
         // frigate wormholes
